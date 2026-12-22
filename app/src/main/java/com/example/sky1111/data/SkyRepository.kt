@@ -27,14 +27,17 @@ import java.time.format.DateTimeFormatter
  * | 餐桌整点提醒          | ② SkyDailyInfo events                  | —                                 |
  * | 免费魔法/家具/代币    | ③ 九游日程提醒                         | —                                 |
  * | 活动（起止/兑换/说明）| ① skydaily 公告历史解析（官方公告）     | —                                 |
- * | 复刻先祖             | ④ BWIKI 旅行先祖回归记录               | ⑥ 大神官方动态预告占位              |
- * | 当前季节（起止/先祖） | ⑦ BWIKI「奇妙之旅」季节列表 + 季节页   | —                                 |
+ * | 复刻先祖             | ④ BWIKI 旅行先祖回归记录（直连失败用 GitHub 镜像） | ⑥ 网易大神官方动态预告（时间窗 + 线索 + 配图） |
+ * | 当前季节（起止/先祖） | ⑦ BWIKI「奇妙之旅」季节列表 + 季节页   | GitHub 镜像补全缺失字段            |
  * | 公告                 | ① skydaily /v1/notice/history          | —                                 |
  * | 历史速报             | ① skydaily /v1/daily/{date}            | —                                 |
  *
  * 所有源统一按 Asia/Shanghai 日期；同一事实只由一个源定稿，页面上的「数据截至」取主日更源的抓取时间，
  * 各源各自的抓取/失败原因只出现在「通知 › 检索状态」。
  * 每日源都失败时返回空数据（report.date 为空）+ 各源真实失败原因，绝不填充示例内容。
+ *
+ * 合并原则（fetchLive 末尾 → mergeWithPrevious）：本次各源真实结果为主，某源失败/为空时逐字段沿用上次快照；
+ * 同一事实同日多条时结构化条目优先、缺的字段从兄弟条目补（pickSpirit / mergeTraveling / mergeAnnouncements / mergeSchedule）。
  */
 object SkyRepository {
 
@@ -444,14 +447,19 @@ object SkyRepository {
         }
         val announcements = if (noticeSourceFailed || fresh.announcements.isEmpty()) {
             prev.announcements.takeIf { it.isNotEmpty() } ?: fresh.announcements
-        } else fresh.announcements
+        } else mergeAnnouncements(fresh.announcements, prev.announcements, today)
         val schedule = if (noticeSourceFailed || fresh.schedule.isEmpty()) {
             prev.schedule.takeIf { it.isNotEmpty() } ?: fresh.schedule
         } else mergeSchedule(fresh.schedule, prev.schedule, today)
-        val traveling = if (travelingSourceFailed || fresh.traveling.isEmpty()) {
-            // bwiki 挂了但大神预告还在时，不能只留一条预告把完整排期顶掉
-            prev.traveling.takeIf { it.isNotEmpty() } ?: fresh.traveling
-        } else mergeTraveling(fresh.traveling, prev.traveling, today)
+        val traveling = when {
+            // BWIKI 与镜像都失败：完整排期沿用上次；但本次拿到的大神预告（占位窗口）仍要并进去，不能因源挂了丢掉新预告
+            travelingSourceFailed ->
+                if (prev.traveling.isEmpty()) fresh.traveling
+                else if (fresh.traveling.isEmpty()) prev.traveling
+                else mergeTraveling(fresh.traveling, prev.traveling, today)
+            fresh.traveling.isEmpty() -> prev.traveling.takeIf { it.isNotEmpty() } ?: fresh.traveling
+            else -> mergeTraveling(fresh.traveling, prev.traveling, today)
+        }
         val season = mergeSeason(fresh.season, prev.season)
 
         // 合并后的最终日程里取当前进行中的活动：公告源本次失败时，沿用上次活动卡片而不是空白
@@ -538,6 +546,28 @@ object SkyRepository {
                 e == LocalDate.MAX || !e.isBefore(today.minusDays(1))
             }
         return (fresh + keepPrev).sortedBy { it.startAt }
+    }
+
+    /**
+     * 公告合并：本次审核结果为主；上次有、本次缺的未过期公告补回（与 30 天硬审核同规则：有标题、可解析发布时间、
+     * 发布时间在 30 天内；按标题去重）。避免公告源某次返回条数变少时旧公告整批消失。
+     */
+    private fun mergeAnnouncements(
+        fresh: List<Announcement>,
+        prev: List<Announcement>,
+        today: LocalDate
+    ): List<Announcement> {
+        // 与 buildAnnouncements 一致按「标题」去重：本次已有同标题公告（哪怕是更新的一条）就不再补回旧的
+        val titles = fresh.map { it.title }.toSet()
+        val cutoff = today.minusDays(30)
+        val keepPrev = prev.filter { a ->
+            if (a.title.isBlank() || a.title in titles || a.publishedAt.isBlank()) return@filter false
+            val published = runCatching {
+                java.time.OffsetDateTime.parse(a.publishedAt).toLocalDate()
+            }.getOrNull()
+            published != null && !published.isBefore(cutoff)
+        }
+        return (fresh + keepPrev).sortedByDescending { publishedAtMillis(it) }
     }
 
     /** 复刻排期合并：按开始日期去重，本次为主；上次有而本次漏掉的（120 天窗口内）补回；同日条目缺的线索/配图从上次补 */
@@ -693,6 +723,7 @@ object SkyRepository {
     private suspend fun fetchSkyDailyInfo(today: LocalDate): DailyPayload = withContext(Dispatchers.IO) {
         val root = JSONObject(httpGet(SDI_URL))
         val date = root.optString("date")
+        if (date.isBlank()) throw RuntimeException("返回缺少 date 字段")
         val updatedAt = root.optString("updatedAt")
 
         val details = mutableListOf<Pair<String, String>>()
@@ -1193,7 +1224,9 @@ object SkyRepository {
             val body = contentObj.optJSONObject("body") ?: contentObj
             val all = body.optString("title") + "\n" + body.optString("text")
             if (!(all.contains("旅行先祖") || all.contains("复刻先祖"))) continue
-            if (!(all.contains("周四") && (all.contains("6:00") || all.contains("06:00")))) continue
+            // 「本周四早上 6:00」：兼容全角冒号、「6 点」以及「星期四」
+            val timeOk = listOf("6:00", "06:00", "6：00", "6点", "06点").any { all.contains(it) }
+            if (!(all.contains("周四") || all.contains("星期四")) || !timeOk) continue
             val monday = published.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
             val startDate = monday.plusDays(3)
             val endDate = monday.plusDays(7)

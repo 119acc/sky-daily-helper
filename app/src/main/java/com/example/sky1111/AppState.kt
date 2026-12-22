@@ -53,8 +53,12 @@ class AppState(
     var hasReport by mutableStateOf(false)
         private set
 
-    var isFresh by mutableStateOf(false)
-        private set
+    /**
+     * 今日速报是否已到手：按当前日期实时判断（不存快照布尔）。
+     * App 开着跨过 0 点后自动失效，不会继续把昨天的速报当「今日」。
+     */
+    val isFresh: Boolean
+        get() = hasReport && SkyRepository.isToday(data.report.date)
 
     var refreshing by mutableStateOf(false)
         private set
@@ -170,7 +174,6 @@ class AppState(
     private fun applyCached(d: AppData) {
         putData(d)
         hasReport = d.report.date.isNotEmpty()
-        isFresh = hasReport && SkyRepository.isToday(d.report.date)
         unreadCount = d.announcements.count { !it.seen }
         syncDone(d.report.date)
     }
@@ -230,7 +233,6 @@ class AppState(
         )
         putData(merged)
         hasReport = merged.report.date.isNotEmpty()
-        isFresh = hasReport && SkyRepository.isToday(merged.report.date)
         unreadCount = merged.announcements.count { !it.seen }
         runCatching { Reminders.sync(appContext, merged) }
         persist()
@@ -248,20 +250,25 @@ class AppState(
             )
         )
         hasReport = false
-        isFresh = false
         unreadCount = 0
     }
 
+    /** 抓取序号：每发起一次真实抓取自增；结果回来时若序号已变（期间有更新的抓取发起），丢弃本次旧结果 */
+    private var fetchSeq = 0L
+
     fun reload() {
+        val seq = ++fetchSeq
         syncing = true
         lastAttemptAt = System.currentTimeMillis()
         scope.launch {
             runCatching { SkyRepository.fetchLive(userSources, data) }
-                .onSuccess { applyLive(it) }
+                .onSuccess { if (seq == fetchSeq) applyLive(it) }
                 .onFailure { err ->
-                    applyFailure(err.message)
-                    // 已经保留着上次数据（缓存/上次成功）时，明确告诉用户这次没刷新到
-                    if (hasReport) notice = RefreshNotice.Failed
+                    if (seq == fetchSeq) {
+                        applyFailure(err.message)
+                        // 已经保留着上次数据（缓存/上次成功）时，明确告诉用户这次没刷新到
+                        if (hasReport) notice = RefreshNotice.Failed
+                    }
                 }
             loaded = true
             syncing = false
@@ -311,9 +318,11 @@ class AppState(
         lastManualRefreshAt = now
         refreshing = true
         lastAttemptAt = now
+        val seq = ++fetchSeq
         scope.launch {
             runCatching { SkyRepository.fetchLive(userSources, data) }
                 .onSuccess { d ->
+                    if (seq != fetchSeq) return@onSuccess
                     applyLive(d)
                     notice = when {
                         // 两个每日速报源都失败：即便界面沿用了上次数据，也要如实提示这次没刷到
@@ -323,8 +332,10 @@ class AppState(
                     }
                 }
                 .onFailure {
-                    applyFailure(it.message)
-                    notice = RefreshNotice.Failed
+                    if (seq == fetchSeq) {
+                        applyFailure(it.message)
+                        notice = RefreshNotice.Failed
+                    }
                 }
             loaded = true
             refreshing = false
@@ -350,11 +361,17 @@ class AppState(
                 // 今日数据到手后不再重试；但若关键字段（大蜡 / 季节 / 公告）仍是空的，说明当时那个源失败了，继续每 30 分钟补一次
                 val missingKey = data.report.date.isNotEmpty() &&
                     (data.report.bigCandleMaps.isEmpty() || data.season == null || data.announcements.isEmpty())
+                // isFresh 按当前日期实时判断：App 开着跨过 0 点后自动变 false，会立刻补抓新的一天
                 if (isFresh && !missingKey) continue
+                val seq = ++fetchSeq
                 runCatching { SkyRepository.fetchLive(userSources, data) }
                     .onSuccess { d ->
-                        // 抓取期间用户可能已手动刷新并拿到更新的结果：此时丢弃这轮旧快照，避免把新数据覆盖回去
-                        if (!refreshing && !syncing && d.report.date.isNotEmpty()) applyLive(d)
+                        // 抓取期间若已发起更新的抓取（手动刷新/启动同步）或它们正在跑：丢弃这轮结果，避免旧快照覆盖新数据
+                        if (seq != fetchSeq) return@onSuccess
+                        if (!refreshing && !syncing && d.report.date.isNotEmpty()) {
+                            applyLive(d)
+                            lastAttemptAt = System.currentTimeMillis()
+                        }
                     }
             }
         }
