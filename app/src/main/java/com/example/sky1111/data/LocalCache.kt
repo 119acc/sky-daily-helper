@@ -11,12 +11,19 @@ import java.io.File
  */
 object LocalCache {
     private const val FILE = "cache.json"
+    private const val BAK = "cache.bak"
     private const val VERSION = 1
 
     @Synchronized
     fun load(context: Context): AppData? {
-        val f = File(context.filesDir, FILE)
-        if (!f.exists()) return null
+        val main = File(context.filesDir, FILE)
+        val bak = File(context.filesDir, BAK)
+        // 主缓存读不出来（写坏/截断）时自动退回上一次的备份，避免整份离线数据丢失
+        return decodeFile(main) ?: decodeFile(bak)
+    }
+
+    private fun decodeFile(f: File): AppData? {
+        if (!f.exists() || f.length() <= 0L) return null
         return runCatching {
             val o = JSONObject(f.readText())
             if (o.optInt("v", 0) != VERSION) return null
@@ -27,11 +34,16 @@ object LocalCache {
     @Synchronized
     fun save(context: Context, data: AppData) {
         runCatching {
-            val f = File(context.filesDir, FILE)
+            val main = File(context.filesDir, FILE)
+            val bak = File(context.filesDir, BAK)
             val tmp = File(context.filesDir, "$FILE.tmp")
             tmp.writeText(encodeAppData(data).toString())
-            if (!tmp.renameTo(f)) {
-                f.writeText(tmp.readText())
+            // 旧的主缓存先留作备份（rename 覆盖），再用 tmp 原子替换主文件
+            if (main.exists() && main.length() > 0L) {
+                runCatching { if (bak.exists()) bak.delete(); main.renameTo(bak) }
+            }
+            if (!tmp.renameTo(main)) {
+                main.writeText(tmp.readText())
                 tmp.delete()
             }
         }
@@ -141,6 +153,7 @@ object LocalCache {
         put("source", t.source)
         put("note", t.note)
         put("imageUrl", t.imageUrl)
+        put("kind", t.kind)
     }
 
     private fun seasonJson(s: SeasonInfo): JSONObject = JSONObject().apply {
@@ -278,7 +291,8 @@ object LocalCache {
         endAt = o.str("endAt"),
         source = o.str("source"),
         note = o.str("note"),
-        imageUrl = o.str("imageUrl")
+        imageUrl = o.str("imageUrl"),
+        kind = o.str("kind")
     )
 
     private fun decodeSeason(o: JSONObject): SeasonInfo = SeasonInfo(

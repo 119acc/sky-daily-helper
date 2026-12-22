@@ -190,6 +190,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SheetContent(state: A
             SheetTitle(sp.ancestor.ifBlank { "复刻先祖（身份待公布）" })
             SheetMeta("${friendlyDateTime(sp.startAt)} — ${friendlyDateTime(sp.endAt)}")
             val info = buildList {
+                if (sp.kind.isNotBlank()) add("复刻类型：${sp.kind}")
                 if (sp.map.isNotBlank()) add("所在地图：${sp.map}")
                 if (sp.season.isNotBlank()) add("来自季节：${sp.season}")
             }.joinToString("\n")

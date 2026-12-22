@@ -219,6 +219,7 @@ def fetch_traveling(today):
             "items": [x.strip() for x in (kv.get("装扮") or "").split("、") if x.strip()],
             "startAt": sd + "T06:00",
             "endAt": ed + "T12:00",
+            "kind": (kv.get("复刻类型") or "").strip(),
             "source": "GitHub 兜底镜像 · BWIKI 旅行先祖回归记录",
         })
     # 按开始日去重

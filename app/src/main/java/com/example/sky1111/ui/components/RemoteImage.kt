@@ -42,17 +42,20 @@ fun RemoteImage(
     contentDescription: String? = null,
     autoHeight: Boolean = false
 ) {
+    if (url.isBlank()) return
     val appContext = LocalContext.current.applicationContext
+    // 内存缓存键带上目标宽度：同一张图先以小尺寸（如先祖头像）解码后，大图场景不会误用低清位图
+    val cacheKey = "$url#$targetWidthPx"
     val state by produceState<RemoteImageState>(
-        initialValue = RemoteBitmapCache.get(url)?.let { RemoteImageState.Ok(it) } ?: RemoteImageState.Loading,
-        key1 = url
+        initialValue = RemoteBitmapCache.get(cacheKey)?.let { RemoteImageState.Ok(it) } ?: RemoteImageState.Loading,
+        key1 = cacheKey
     ) {
-        if (value is RemoteImageState.Ok || url.isBlank()) return@produceState
+        if (value is RemoteImageState.Ok) return@produceState
         val bmp = withContext(Dispatchers.IO) {
             runCatching { loadRemoteBitmap(appContext, url, targetWidthPx) }.getOrNull()
         }
         if (bmp != null) {
-            RemoteBitmapCache.put(url, bmp)
+            RemoteBitmapCache.put(cacheKey, bmp)
             value = RemoteImageState.Ok(bmp)
         } else {
             value = RemoteImageState.Failed
@@ -115,11 +118,15 @@ private object RemoteDiskCache {
             val d = dir(context)
             if (!d.exists()) d.mkdirs()
             val f = file(context, url)
-            val tmp = File(d, f.name + ".tmp")
-            tmp.writeBytes(bytes)
-            if (!tmp.renameTo(f)) {
-                f.writeBytes(bytes)
-                tmp.delete()
+            // 临时文件名唯一：同一张图被两处同时下载时不会互相写坏半成品
+            val tmp = File(d, f.name + "." + System.nanoTime() + ".tmp")
+            try {
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(f)) {
+                    f.writeBytes(bytes)
+                }
+            } finally {
+                if (tmp.exists()) tmp.delete()
             }
             f.setLastModified(System.currentTimeMillis())
             trim(context)
@@ -131,7 +138,12 @@ private object RemoteDiskCache {
     }
 
     private fun trim(context: Context) {
-        val files = dir(context).listFiles { f -> f.isFile && !f.name.endsWith(".tmp") } ?: return
+        val all = dir(context).listFiles { f -> f.isFile } ?: return
+        // 清理异常退出残留的半成品临时文件（超过 1 小时）
+        val now = System.currentTimeMillis()
+        all.filter { it.name.endsWith(".tmp") && now - it.lastModified() > 60 * 60_000L }
+            .forEach { runCatching { it.delete() } }
+        val files = all.filter { !it.name.endsWith(".tmp") }
         var total = files.sumOf { it.length() }
         if (total <= MAX_BYTES) return
         files.sortedBy { it.lastModified() }.forEach { f ->
@@ -160,6 +172,8 @@ private fun loadRemoteBitmap(context: Context, url: String, targetWidthPx: Int):
     return decodeRemoteBytes(bytes, targetWidthPx)
 }
 
+private const val MAX_IMAGE_BYTES = 24 * 1024 * 1024
+
 private fun httpDownloadImage(url: String): ByteArray? {
     val conn = (URL(url).openConnection() as HttpURLConnection).apply {
         connectTimeout = 8000
@@ -172,7 +186,16 @@ private fun httpDownloadImage(url: String): ByteArray? {
         if (conn.responseCode !in 200..299) return null
         return conn.inputStream.use { input ->
             val out = ByteArrayOutputStream()
-            input.copyTo(out)
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                // 异常的巨型响应直接放弃，避免把内存撑爆
+                if (total > MAX_IMAGE_BYTES) return null
+                out.write(buf, 0, n)
+            }
             out.toByteArray()
         }
     } finally {

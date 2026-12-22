@@ -270,8 +270,11 @@ class AppState(
                         if (hasReport) notice = RefreshNotice.Failed
                     }
                 }
-            loaded = true
-            syncing = false
+            // 只有最新一轮抓取结束时才清掉同步状态，避免被后续抓取顶替的旧请求提前把图标停掉
+            if (seq == fetchSeq) {
+                loaded = true
+                syncing = false
+            }
         }
     }
 
@@ -353,14 +356,20 @@ class AppState(
      * 今日速报未发布时的自动重试：每 30 分钟静默抓一次，直到拿到今日数据后自动空转。
      * 由 AppRoot 在前台常驻调用；只重试、不打扰（无胶囊提示）。
      */
+    private var autoRetryStarted = false
+
     fun startAutoRetry() {
+        if (autoRetryStarted) return
+        autoRetryStarted = true
         scope.launch {
             while (true) {
                 kotlinx.coroutines.delay(AUTO_RETRY_MS)
                 if (refreshing || syncing) continue
-                // 今日数据到手后不再重试；但若关键字段（大蜡 / 季节 / 公告）仍是空的，说明当时那个源失败了，继续每 30 分钟补一次
-                val missingKey = data.report.date.isNotEmpty() &&
-                    (data.report.bigCandleMaps.isEmpty() || data.season == null || data.announcements.isEmpty())
+                // 今日数据到手后不再重试；但若关键字段（大蜡 / 季节 / 先祖 / 公告）仍是空的，说明当时那个源失败了，继续每 30 分钟补一次
+                val snapshot = data
+                val missingKey = snapshot.report.date.isNotEmpty() &&
+                    (snapshot.report.bigCandleMaps.isEmpty() || snapshot.season == null ||
+                        snapshot.season.ancestors.isEmpty() || snapshot.announcements.isEmpty())
                 // isFresh 按当前日期实时判断：App 开着跨过 0 点后自动变 false，会立刻补抓新的一天
                 if (isFresh && !missingKey) continue
                 val seq = ++fetchSeq

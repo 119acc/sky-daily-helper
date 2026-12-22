@@ -27,7 +27,7 @@ import java.time.format.DateTimeFormatter
  * | 餐桌整点提醒          | ② SkyDailyInfo events                  | —                                 |
  * | 免费魔法/家具/代币    | ③ 九游日程提醒                         | —                                 |
  * | 活动（起止/兑换/说明）| ① skydaily 公告历史解析（官方公告）     | —                                 |
- * | 复刻先祖             | ④ BWIKI 旅行先祖回归记录（直连失败用 GitHub 镜像） | ⑥ 网易大神官方动态预告（时间窗 + 线索 + 配图） |
+ * | 复刻先祖             | ④ BWIKI 旅行先祖回归记录（含复刻类型；直连失败用 GitHub 镜像） | ⑥ 网易大神官方动态预告（时间窗 + 线索 + 配图） |
  * | 当前季节（起止/先祖） | ⑦ BWIKI「奇妙之旅」季节列表 + 季节页   | GitHub 镜像补全缺失字段            |
  * | 公告                 | ① skydaily /v1/notice/history          | —                                 |
  * | 历史速报             | ① skydaily /v1/daily/{date}            | —                                 |
@@ -590,14 +590,15 @@ object SkyRepository {
             .sortedBy { it.startAt }
     }
 
-    /** 同一开始日期有多条复刻条目时选一条：优先有正式先祖名的（BWIKI），缺的先祖名以外的字段（线索/地图）从兄弟条目补 */
+    /** 同一开始日期有多条复刻条目时选一条：优先有正式先祖名的（BWIKI），缺的先祖名以外的字段（线索/配图/类型/地图）从兄弟条目补 */
     private fun pickSpirit(list: List<TravelingSpirit>): TravelingSpirit {
         val best = list.firstOrNull { it.ancestor.isNotBlank() } ?: list.first()
         val note = best.note.ifBlank { list.firstOrNull { it.note.isNotBlank() }?.note.orEmpty() }
         val map = best.map.ifBlank { list.firstOrNull { it.map.isNotBlank() }?.map.orEmpty() }
         val imageUrl = best.imageUrl.ifBlank { list.firstOrNull { it.imageUrl.isNotBlank() }?.imageUrl.orEmpty() }
-        return if (note == best.note && map == best.map && imageUrl == best.imageUrl) best
-        else best.copy(note = note, map = map, imageUrl = imageUrl)
+        val kind = best.kind.ifBlank { list.firstOrNull { it.kind.isNotBlank() }?.kind.orEmpty() }
+        return if (note == best.note && map == best.map && imageUrl == best.imageUrl && kind == best.kind) best
+        else best.copy(note = note, map = map, imageUrl = imageUrl, kind = kind)
     }
 
     /** 季节：抓取失败用上次；同一季但季节页抓取失败（先祖/宣传语/任务数为空或更少）时用上次补全 */
@@ -1260,7 +1261,8 @@ object SkyRepository {
                     items = kv["装扮"].orEmpty().split("、").filter { it.isNotBlank() },
                     startAt = "${sd}T06:00",
                     endAt = "${ed}T12:00",
-                    source = "BWIKI 旅行先祖回归记录"
+                    source = "BWIKI 旅行先祖回归记录",
+                    kind = kv["复刻类型"].orEmpty().trim()
                 )
             )
         }
@@ -1574,7 +1576,10 @@ object SkyRepository {
                             items = o.optJSONArray("items").toStrList(),
                             startAt = startAt,
                             endAt = endAt,
-                            source = o.optString("source").ifBlank { "GitHub 兜底镜像" }
+                            source = o.optString("source").ifBlank { "GitHub 兜底镜像" },
+                            note = o.optString("note").trim(),
+                            imageUrl = o.optString("imageUrl").trim(),
+                            kind = o.optString("kind").trim()
                         )
                     )
                 }

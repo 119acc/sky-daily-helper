@@ -483,6 +483,29 @@ private fun SpiritCard(
                     fontWeight = FontWeight.Bold
                 )
             }
+            if (sp.kind.isNotBlank()) {
+                Spacer(Modifier.width(6.dp))
+                val special = sp.kind.contains("集体")
+                val kShape = RoundedCornerShape(6.dp)
+                Box(
+                    modifier = Modifier
+                        .clip(kShape)
+                        .background(if (special) CandleOrange.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant)
+                        .border(
+                            1.dp,
+                            if (special) CandleOrange.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                            kShape
+                        )
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        sp.kind,
+                        fontSize = 10.sp,
+                        fontWeight = if (special) FontWeight.Bold else FontWeight.Medium,
+                        color = if (special) CandleOrange else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             Spacer(Modifier.width(8.dp))
             Text(
                 sp.ancestor.ifBlank { "先祖身份待公布" },
@@ -587,6 +610,7 @@ private fun SpiritPastRow(sp: TravelingSpirit) {
         Spacer(Modifier.height(3.dp))
         Text(
             listOfNotNull(
+                if (sp.kind.isNotBlank()) sp.kind else null,
                 if (sp.map.isNotBlank()) sp.map else null,
                 if (sp.season.isNotBlank()) sp.season else null,
                 if (sp.items.isNotEmpty()) sp.items.joinToString("、") else null

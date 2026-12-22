@@ -309,8 +309,9 @@ private fun HeroCard(
                 .background(
                     Brush.verticalGradient(
                         0f to Color.Transparent,
-                        0.45f to Color.Black.copy(alpha = 0.12f),
-                        1f to Color.Black.copy(alpha = 0.66f)
+                        0.40f to Color.Black.copy(alpha = 0.10f),
+                        0.72f to Color.Black.copy(alpha = 0.36f),
+                        1f to Color.Black.copy(alpha = 0.80f)
                     )
                 )
         )
