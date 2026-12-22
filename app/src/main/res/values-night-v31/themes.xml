@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色 + Android 12+：启动画面底色也用纯黑，避免先闪一下暖米色 -->
+    <style name="Theme.Sky1111" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF000000</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:windowSplashScreenBackground">#FF000000</item>
+    </style>
+</resources>

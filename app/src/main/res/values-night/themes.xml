@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色：冷启动窗口底色纯黑，避免白闪 -->
+    <style name="Theme.Sky1111" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF000000</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

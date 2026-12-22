@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- 浅色：窗口底色纯白；透明状态栏/导航栏由 enableEdgeToEdge 接管 -->
+    <style name="Theme.Sky1111" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/splash_bg</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

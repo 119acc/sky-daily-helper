@@ -1,0 +1,326 @@
+package com.example.sky1111
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.example.sky1111.data.AppData
+import com.example.sky1111.data.SourceStatus
+import com.example.sky1111.data.LocalCache
+import com.example.sky1111.data.SkyRepository
+import com.example.sky1111.data.UpdateChecker
+import com.example.sky1111.data.emptyAppData
+import com.example.sky1111.notify.Reminders
+import com.example.sky1111.ui.components.TabDestination
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+/** 刷新结果提示 */
+sealed class RefreshNotice {
+    data object None : RefreshNotice()
+    data object Updated : RefreshNotice()
+    data object NotPublished : RefreshNotice()
+    data object Failed : RefreshNotice()
+    /** 同源 5 分钟内不重复抓（防封）：手动刷新过快时的如实提示 */
+    data object TooSoon : RefreshNotice()
+}
+
+/** 同一来源最短重抓间隔（防封）；另设今日未发布的自动重试间隔 */
+private const val FETCH_THROTTLE_MS = 5 * 60_000L
+private const val AUTO_RETRY_MS = 30 * 60_000L
+
+/**
+ * 全局 UI 状态 —— 四个 Tab 共享同一份数据快照。
+ * 初始为空数据（没有任何示例内容），首次检索完成后 loaded 才置 true。
+ */
+class AppState(
+    private val scope: CoroutineScope,
+    private val appContext: android.content.Context
+) {
+    var currentTab by mutableStateOf(TabDestination.Today)
+
+    var data by mutableStateOf(emptyAppData())
+        private set
+
+    /** 首次检索是否已结束（成功或失败都算结束） */
+    var loaded by mutableStateOf(false)
+        private set
+
+    /** 是否取到了速报（今日或最近一天） */
+    var hasReport by mutableStateOf(false)
+        private set
+
+    var isFresh by mutableStateOf(false)
+        private set
+
+    var refreshing by mutableStateOf(false)
+        private set
+
+    /** 启动/后台静默刷新中（顶部刷新图标会转，但不阻塞界面） */
+    var syncing by mutableStateOf(false)
+        private set
+
+    var notice by mutableStateOf<RefreshNotice>(RefreshNotice.None)
+        private set
+
+    var unreadCount by mutableStateOf(0)
+        private set
+
+    /** 当前展开详情的卡片（全宽底部抽屉） */
+    var detail by mutableStateOf<Detail?>(null)
+        private set
+
+    /** 今日页已手动关掉的公告横幅标题（切 Tab 回来不再弹） */
+    var dismissedAnnouncement by mutableStateOf<String?>(null)
+        private set
+
+    /** 今日任务的手工勾选（本机记录，按速报日期存，跨天自动清空） */
+    var doneTasks by mutableStateOf<Set<Int>>(emptySet())
+        private set
+    private var doneDate: String = ""
+    private val localPrefs = appContext.getSharedPreferences("sky_local", android.content.Context.MODE_PRIVATE)
+
+    /** 手动检查更新：null=未检查，否则为结果（成功/失败都写进来，如实显示） */
+    var updateResult by mutableStateOf<UpdateChecker.UpdateResult?>(null)
+        private set
+    var checkingUpdate by mutableStateOf(false)
+        private set
+
+    fun checkUpdate() {
+        if (checkingUpdate) return
+        checkingUpdate = true
+        scope.launch {
+            updateResult = runCatching { UpdateChecker.check() }
+                .getOrElse { UpdateChecker.UpdateResult(false, "", error = "检查失败：${it.message?.take(60) ?: "未知原因"}") }
+            checkingUpdate = false
+        }
+    }
+
+    sealed class Detail {
+        data class Task(val index: Int) : Detail()
+        data class Announcement(val index: Int) : Detail()
+        data class Schedule(val index: Int) : Detail()
+        data class Traveling(val index: Int) : Detail()
+    }
+
+    /** 上次发起检索的本机时间（用于回前台时判断要不要自动刷新） */
+    private var lastAttemptAt: Long = 0L
+
+    init {
+        // 先吃本地缓存：秒开、有上次的数据；随后在后台静默刷新（不出现全屏 loading）
+        val cached = runCatching { LocalCache.load(appContext) }.getOrNull()
+        if (cached != null && (cached.report.date.isNotEmpty() || cached.sources().isNotEmpty())) {
+            applyCached(cached)
+            loaded = true
+        }
+        reload()
+    }
+
+    private fun AppData.sources(): List<SourceStatus> = search.sources
+
+    /** 缓存整份数据到本地（IO 线程，失败不影响界面） */
+    private fun persist(snapshot: AppData) {
+        scope.launch(Dispatchers.IO) { runCatching { LocalCache.save(appContext, snapshot) } }
+    }
+
+    /** 直接采用缓存（不合并 prefs / seen —— 缓存里的就是用户本机最新状态） */
+    private fun applyCached(d: AppData) {
+        data = d
+        hasReport = d.report.date.isNotEmpty()
+        isFresh = hasReport && SkyRepository.isToday(d.report.date)
+        unreadCount = d.announcements.count { !it.seen }
+        syncDone(d.report.date)
+    }
+
+    /** 切到某天速报时，读回那天已勾选的任务（没有就是空集） */
+    private fun syncDone(date: String) {
+        if (date == doneDate) return
+        doneDate = date
+        doneTasks = if (date.isEmpty()) emptySet()
+        else runCatching {
+            localPrefs.getStringSet("done_$date", emptySet())
+                ?.mapNotNull { it.toIntOrNull() }?.toSet() ?: emptySet()
+        }.getOrDefault(emptySet())
+    }
+
+    fun toggleTaskDone(index: Int) {
+        val date = data.report.date
+        if (date.isEmpty()) return
+        syncDone(date)
+        val next = if (index in doneTasks) doneTasks - index else doneTasks + index
+        doneTasks = next
+        runCatching {
+            val editor = localPrefs.edit()
+            localPrefs.all.keys
+                .filter { it.startsWith("done_") && it != "done_$date" }
+                .forEach { editor.remove(it) }
+            editor.putStringSet("done_$date", next.map { it.toString() }.toSet())
+            editor.apply()
+        }
+    }
+
+    /**
+     * 采用网络结果：保留本机的开关设置、公告已读状态（本次抓取不知道用户读过哪些），
+     * 然后写入本地缓存。
+     */
+    private fun applyLive(d: AppData) {
+        val readTitles = data.announcements.filter { it.seen }.map { it.title }.toSet()
+        val merged = d.copy(
+            prefs = data.prefs,
+            announcements = d.announcements.map { if (it.title in readTitles) it.copy(seen = true) else it }
+        )
+        data = merged
+        hasReport = merged.report.date.isNotEmpty()
+        isFresh = hasReport && SkyRepository.isToday(merged.report.date)
+        unreadCount = merged.announcements.count { !it.seen }
+        runCatching { Reminders.sync(appContext, merged) }
+        persist(merged)
+        syncDone(merged.report.date)
+    }
+
+    private fun applyFailure(message: String?) {
+        // 已经有内容（上次缓存或上次成功的数据）就保留，刷新失败只在刷新手势里弹提示，不把界面清空
+        if (hasReport || data.schedule.isNotEmpty() || data.announcements.isNotEmpty() ||
+            data.season != null || data.traveling.isNotEmpty()
+        ) return
+        data = emptyAppData(
+            sources = listOf(SourceStatus("检索", "失败：${message?.take(60) ?: "未知原因"}", ""))
+        )
+        hasReport = false
+        isFresh = false
+        unreadCount = 0
+    }
+
+    fun reload() {
+        syncing = true
+        lastAttemptAt = System.currentTimeMillis()
+        scope.launch {
+            runCatching { SkyRepository.fetchLive() }
+                .onSuccess { applyLive(it) }
+                .onFailure { err ->
+                    applyFailure(err.message)
+                    // 已经保留着上次数据（缓存/上次成功）时，明确告诉用户这次没刷新到
+                    if (hasReport) notice = RefreshNotice.Failed
+                }
+            loaded = true
+            syncing = false
+        }
+    }
+
+    /**
+     * 回到前台时调用：
+     *  - 跨天了（速报日期不是今天）且距上次尝试超过 5 分钟 → 自动重查一次
+     *  - 还是今天但距上次检索超过 20 分钟 → 静默补一次
+     * 解决 App 常驻后台过夜、次日切回来还显示昨天数据的问题。
+     */
+    fun onForeground() {
+        if (refreshing || syncing) return
+        val now = System.currentTimeMillis()
+        val staleDay = !SkyRepository.isToday(data.report.date)
+        val interval = if (staleDay) 5 * 60_000L else 20 * 60_000L
+        if (now - lastAttemptAt >= interval) reload()
+    }
+
+    fun refresh() {
+        if (refreshing) return
+        val now = System.currentTimeMillis()
+        // 限流防封：距上次抓取不足 5 分钟、且已有今日数据时，直接给提示不重复请求；
+        // 今日速报还没发布时放行（每小时重试窗口内用户主动刷新要能真正重试）。
+        if (now - lastAttemptAt < FETCH_THROTTLE_MS && isFresh) {
+            notice = RefreshNotice.TooSoon
+            return
+        }
+        refreshing = true
+        lastAttemptAt = now
+        scope.launch {
+            runCatching { SkyRepository.fetchLive() }
+                .onSuccess { d ->
+                    applyLive(d)
+                    notice = when {
+                        d.report.date.isEmpty() -> RefreshNotice.Failed
+                        SkyRepository.isToday(d.report.date) -> RefreshNotice.Updated
+                        else -> RefreshNotice.NotPublished
+                    }
+                }
+                .onFailure {
+                    applyFailure(it.message)
+                    notice = RefreshNotice.Failed
+                }
+            loaded = true
+            refreshing = false
+        }
+    }
+
+    /**
+     * 今日速报未发布时的自动重试：每 30 分钟静默抓一次，直到拿到今日数据后自动空转。
+     * 由 AppRoot 在前台常驻调用；只重试、不打扰（无胶囊提示）。
+     */
+    fun startAutoRetry() {
+        scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(AUTO_RETRY_MS)
+                if (isFresh || refreshing || syncing) continue
+                runCatching { SkyRepository.fetchLive() }
+                    .onSuccess { d ->
+                        if (d.report.date.isNotEmpty()) {
+                            applyLive(d)
+                            persist(d)
+                        }
+                    }
+            }
+        }
+    }
+
+    fun consumeNotice() {
+        notice = RefreshNotice.None
+    }
+
+    fun markAnnouncementRead(index: Int) {
+        if (index !in data.announcements.indices) return
+        val list = data.announcements.toMutableList()
+        val item = list[index]
+        if (!item.seen) {
+            list[index] = item.copy(seen = true)
+            data = data.copy(announcements = list)
+            unreadCount = list.count { !it.seen }
+            persist(data)
+        }
+    }
+
+    fun markAllAnnouncementsRead() {
+        if (data.announcements.none { !it.seen }) return
+        val list = data.announcements.map { if (it.seen) it else it.copy(seen = true) }
+        data = data.copy(announcements = list)
+        unreadCount = 0
+        persist(data)
+    }
+
+    fun togglePref(key: PrefKey) {
+        val p = data.prefs
+        val next = data.copy(
+            prefs = when (key) {
+                PrefKey.SHARD -> p.copy(shard = !p.shard)
+                PrefKey.EVENT_START -> p.copy(eventStart = !p.eventStart)
+                PrefKey.EVENT_END -> p.copy(eventEnd = !p.eventEnd)
+                PrefKey.DAILY_REMINDERS -> p.copy(dailyReminders = !p.dailyReminders)
+                PrefKey.TRAVELING_START -> p.copy(travelingStart = !p.travelingStart)
+                PrefKey.TRAVELING_END -> p.copy(travelingEnd = !p.travelingEnd)
+            }
+        )
+        data = next
+        runCatching { Reminders.sync(appContext, next) }
+        persist(next)
+    }
+
+    fun showDetail(d: Detail?) {
+        detail = d
+    }
+
+    fun dismissAnnouncement(title: String) {
+        dismissedAnnouncement = title
+    }
+
+    enum class PrefKey {
+        SHARD, EVENT_START, EVENT_END, DAILY_REMINDERS, TRAVELING_START, TRAVELING_END
+    }
+}

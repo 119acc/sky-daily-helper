@@ -1,0 +1,39 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 烛身 -->
+    <path
+        android:pathData="M47,60 H61 A4,4 0 0 1 65,64 V80 A4,4 0 0 1 61,84 H47 A4,4 0 0 1 43,80 V64 A4,4 0 0 1 47,60 Z"
+        android:fillColor="#FFFFFBF2" />
+    <!-- 烛身高光 -->
+    <path
+        android:pathData="M48,66.5 H51.2 V79 H48 Z"
+        android:fillColor="#FFFFE7C2" />
+    <!-- 烛芯 -->
+    <path
+        android:pathData="M53.2,55.5 H54.8 V61.5 H53.2 Z"
+        android:fillColor="#FFFFE2B0" />
+    <!-- 外焰 -->
+    <path
+        android:pathData="M54,21 C59,29 66.5,37 66.5,46.5 C66.5,54.6 61,60 54,60 C47,60 41.5,54.6 41.5,46.5 C41.5,37 49,29 54,21 Z"
+        android:fillColor="#FFFFFFFF" />
+    <!-- 内焰 -->
+    <path
+        android:pathData="M54,36 C57.5,41 60.8,45 60.8,49.5 C60.8,53.6 57.8,57 54,57 C50.2,57 47.2,53.6 47.2,49.5 C47.2,45 50.5,41 54,36 Z"
+        android:fillColor="#FFFFC15C" />
+    <!-- 星点 -->
+    <path
+        android:pathData="M32,33 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0"
+        android:fillColor="#CCFFFFFF" />
+    <path
+        android:pathData="M78,30 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0"
+        android:fillColor="#B3FFFFFF" />
+    <path
+        android:pathData="M77,72 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0"
+        android:fillColor="#BFFFFFFF" />
+    <path
+        android:pathData="M30,73 m-1.6,0 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0"
+        android:fillColor="#99FFFFFF" />
+</vector>

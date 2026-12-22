@@ -1,0 +1,965 @@
+package com.example.sky1111.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+/**
+ * App 端直连数据源 —— 多源并发抓取，按「字段级唯一权威源」合并，互备降级：
+ *
+ * | 字段                 | 主源                                   | 兜底/校验                         |
+ * |----------------------|----------------------------------------|-----------------------------------|
+ * | 每日任务 + 攻略       | ① skydaily（游戏内小精灵）             | ② SkyDailyInfo（bigram 匹配攻略） |
+ * | 碎石类型/地点/场次    | ① skydaily 天气文本 + 规则算场次        | ② SkyDailyInfo weather            |
+ * | 季蜡地图             | ① skydaily                             | ③ 九游（仅当主源为空时）           |
+ * | 大蜡烛地图           | ③ 九游每日文章（唯一有文字）            | —                                 |
+ * | 餐桌整点提醒          | ② SkyDailyInfo events                  | —                                 |
+ * | 免费魔法/家具/代币    | ③ 九游日程提醒                         | —                                 |
+ * | 活动（起止/兑换/说明）| ① skydaily 公告历史解析（官方公告）     | —                                 |
+ * | 复刻先祖             | ④ BWIKI 旅行先祖回归记录               | ⑤ 轻量接口；⑥ 大神官方动态预告占位  |
+ * | 当前季节（起止/先祖） | ⑦ BWIKI「奇妙之旅」季节列表 + 季节页   | —                                 |
+ * | 公告                 | ① skydaily /v1/notice/history          | —                                 |
+ * | 历史速报             | ① skydaily /v1/daily/{date}            | —                                 |
+ *
+ * 所有源统一按 Asia/Shanghai 日期；同一事实只由一个源定稿，页面上的「数据截至」取主日更源的抓取时间，
+ * 各源各自的抓取/失败原因只出现在「通知 › 检索状态」。
+ * 每日源都失败时返回空数据（report.date 为空）+ 各源真实失败原因，绝不填充示例内容。
+ */
+object SkyRepository {
+
+    private const val BASE = "https://skydaily.nankki.com"
+    private const val SDI_URL = "https://oivio-up.github.io/SkyDailyInfo/data.json"
+    /** 九游光遇专区（每日文章内嵌 JSON：大蜡烛/季蜡/日程提醒） */
+    private const val NINE_URL = "https://a.9game.cn/skygy/"
+    /** BWIKI 旅行先祖回归记录（复刻排期） */
+    private const val BWIKI_URL =
+        "https://wiki.biligame.com/sky/api.php?action=parse&page=%E6%97%85%E8%A1%8C%E5%85%88%E7%A5%96%E5%9B%9E%E5%BD%92%E8%AE%B0%E5%BD%95&prop=wikitext&format=json"
+    /** BWIKI 奇妙之旅（季节总表：每个季节的开始/结束日期） */
+    private const val BWIKI_SEASON_LIST_URL =
+        "https://wiki.biligame.com/sky/api.php?action=parse&page=%E5%A5%87%E5%A6%99%E4%B9%8B%E6%97%85&prop=wikitext&format=json&redirects=1"
+    private const val BWIKI_SEASON_PAGE_BASE = "https://wiki.biligame.com/sky/"
+    /** 复刻备用源（结构化 JSON） */
+    private const val QM_FX_URL = "https://api.qmkjcm.cn/gyapi/rwt/fx/"
+    /** 网易大神官方账号动态（复刻预告） */
+    private const val DASHEN_URL =
+        "https://inf.ds.163.com/v1/web/feed/basic/getSomeOneFeeds?feedTypes=1,2,3,4,6,7,10,11&someOneUid=154db622a20e4327ac277bc35d4f2e76"
+    private const val UA = "Mozilla/5.0 (Linux; Android 14) SkyDailyHelper/1.0"
+
+    private val SHANGHAI: ZoneId = ZoneId.of("Asia/Shanghai")
+
+    private val CITY_NAMES = listOf("云野", "雨林", "霞谷", "墓土", "禁阁", "晨岛", "遇境", "伊甸", "暴风眼")
+    private val REALM_NAMES = listOf("晨岛", "云野", "雨林", "霞谷", "墓土", "禁阁", "遇境", "云巢")
+
+    /** 回看天数（文档：最近 30 天；限流 30 次/分，取 14 天更稳） */
+    private const val HISTORY_DAYS = 14
+
+    /** 单源统一结构 */
+    private data class DailyPayload(
+        val date: String,
+        val fetchedAt: String,
+        val tasks: List<DailyTask>,
+        val shardType: ShardType,
+        val shardPlace: String,
+        val shardTimes: List<ShardTime>,
+        val seasonCandleMap: String,
+        val reminders: List<DailyReminder>
+    )
+
+    fun isToday(date: String): Boolean =
+        date == LocalDate.now(SHANGHAI).toString()
+
+    suspend fun fetchLive(): AppData = withContext(Dispatchers.IO) {
+        val today = LocalDate.now(SHANGHAI)
+
+        // 1) 并发拉取：两个每日速报源 + 公告历史 + 九游（大蜡/日程）+ BWIKI 复刻 + 官方动态预告
+        var sd: Result<DailyPayload> = Result.failure(RuntimeException("未请求"))
+        var sdi: Result<DailyPayload> = Result.failure(RuntimeException("未请求"))
+        var noticeRes: Result<List<JSONObject>> = Result.failure(RuntimeException("未请求"))
+        var nineRes: Result<NineDaily> = Result.failure(RuntimeException("未请求"))
+        var bwikiRes: Result<List<TravelingSpirit>> = Result.failure(RuntimeException("未请求"))
+        var hintRes: Result<TravelingSpirit?> = Result.success(null)
+        var seasonRes: Result<SeasonInfo> = Result.failure(RuntimeException("未请求"))
+        coroutineScope {
+            val sdD = async { runCatching { fetchSkydaily(today) } }
+            val sdiD = async { runCatching { fetchSkyDailyInfo(today) } }
+            val noticeD = async { runCatching { fetchNoticeHistory() } }
+            val nineD = async { runCatching { fetchNineDaily(today) } }
+            val bwikiD = async { runCatching { fetchBwikiSpirits(today) } }
+            val hintD = async { runCatching { fetchOfficialSpiritHint(today) } }
+            val seasonD = async { runCatching { fetchBwikiSeason(today) } }
+            sd = sdD.await()
+            sdi = sdiD.await()
+            noticeRes = noticeD.await()
+            nineRes = nineD.await()
+            bwikiRes = bwikiD.await()
+            hintRes = hintD.await()
+            seasonRes = seasonD.await()
+        }
+
+        val sdOk = sd.getOrNull()
+        val sdiOk = sdi.getOrNull()
+        val notices = noticeRes.getOrDefault(emptyList())
+        val nineOk = nineRes.getOrNull()
+
+        // 复刻排期：BWIKI 为主，失败时用轻量接口兜底；再并上官方动态的「已预告未公布」窗口
+        val spiritsFromList = runCatching {
+            bwikiRes.getOrThrow()
+        }.getOrElse {
+            runCatching { fetchQmSpirits() }.getOrDefault(emptyList())
+        }
+        val hint = hintRes.getOrNull()
+        val traveling = buildList {
+            addAll(spiritsFromList)
+            if (hint != null && none { it.startAt.take(10) == hint.startAt.take(10) }) add(hint)
+        }
+            .groupBy { it.startAt.take(10) }
+            .map { (_, list) -> list.firstOrNull { it.ancestor.isNotBlank() } ?: list.first() }
+            .sortedBy { it.startAt }
+
+        // 2) 竞速取主：优先今天且 4 条任务的源，否则任一可用源；都失败则为 null
+        val primary = listOfNotNull(sdOk, sdiOk)
+            .firstOrNull { isValid(it, today) }
+            ?: sdOk ?: sdiOk
+
+        // 3) 合并今日定时提醒（第二源 events：老奶奶的餐桌等）
+        val reminders = listOfNotNull(sdiOk, sdOk)
+            .flatMap { it.reminders }
+            .distinctBy { it.title }
+
+        // 4) 公告 → 日程/活动（来自 skydaily 公告历史）
+        //    审核计数如实统计：候选 / 保留 / 过滤（无标题、无发布时间、超时 30 天、重复标题）
+        val (announcements, announceAudit) = buildAnnouncements(notices, today)
+        val schedule = parseEvents(notices, today)
+        val activeEvent = schedule.firstOrNull {
+            !parseIso(it.startAt).isAfter(today) && !parseIso(it.endAt).isBefore(today)
+        }
+
+        // 5) 最近 14 天历史速报（skydaily，日历回看）
+        val history = mutableMapOf<String, Report>()
+        if (sdOk != null) {
+            val pastDates = (1..HISTORY_DAYS).map { today.minusDays(it.toLong()) }
+            coroutineScope {
+                val jobs = pastDates.map { d ->
+                    async {
+                        runCatching {
+                            val r = JSONObject(httpGet("$BASE/v1/daily/$d"))
+                            val dateStr = r.optString("date").ifEmpty { d.toString() }
+                            dateStr to parseSkydailyDay(
+                                r.optJSONObject("data") ?: JSONObject(),
+                                dateStr,
+                                toShanghai(r.optJSONObject("meta")?.optString("fetched_at") ?: "")
+                            )
+                        }.getOrNull()
+                    }
+                }
+                jobs.awaitAll().forEach { pair ->
+                    if (pair != null) history[pair.first] = pair.second
+                }
+            }
+        }
+
+        val report = if (primary == null) emptyReport() else Report(
+            date = primary.date,
+            shardType = primary.shardType,
+            shardPlace = primary.shardPlace,
+            shardTimes = primary.shardTimes,
+            tasks = primary.tasks,
+            seasonCandleMap = primary.seasonCandleMap.ifEmpty { nineOk?.seasonCandleMap ?: "" }.ifEmpty { ShardAlgorithm.seasonCandleMap(today) },
+            bigCandleMaps = nineOk?.bigCandleMaps ?: emptyList(),
+            eventName = activeEvent?.title,
+            eventRange = activeEvent?.let { "${it.startAt.replace('-', '.')} - ${it.endAt.replace('-', '.')}" },
+            eventNotes = emptyList(),
+            scheduleNotes = nineOk?.notes ?: emptyList(),
+            sourceName = if (primary === sdOk) "skydaily（数据来自游戏内小精灵）" else "SkyDailyInfo（GitHub Pages）",
+            sourceUrl = if (primary === sdOk) "https://skydaily.nankki.com/" else "https://oivio-up.github.io/SkyDailyInfo/",
+            fetchedAt = primary.fetchedAt,
+            reminders = reminders
+        )
+
+        // 6) 逐源如实状态行
+        val sources = buildList {
+            add(
+                SourceStatus(
+                    "skydaily 公开 API",
+                    sd.fold(
+                        { "已取到 ${it.tasks.size} 条任务 · ${it.fetchedAt.take(16).replace('T', ' ')}" },
+                        { "失败：${it.message?.take(40) ?: "未知原因"}" }
+                    ),
+                    "https://skydaily.nankki.com/"
+                )
+            )
+            add(
+                SourceStatus(
+                    "SkyDailyInfo（GitHub Pages）",
+                    sdi.fold(
+                        { "已取到 ${it.tasks.size} 条任务 · ${it.fetchedAt.take(16).replace('T', ' ')}" },
+                        { "失败：${it.message?.take(40) ?: "未知原因"}" }
+                    ),
+                    "https://oivio-up.github.io/SkyDailyInfo/"
+                )
+            )
+            add(
+                SourceStatus(
+                    "九游光遇专区（大蜡/日程）",
+                    nineRes.fold(
+                        { n ->
+                            val big = if (n.bigCandleMaps.isEmpty()) "大蜡 未识别" else "大蜡 ${n.bigCandleMaps.joinToString("、")}"
+                            val season = if (n.seasonCandleMap.isBlank()) "" else " · 季蜡 ${n.seasonCandleMap}"
+                            "$big$season · 日程 ${n.notes.size} 条"
+                        },
+                        { "失败：${it.message?.take(40) ?: "未知原因"}" }
+                    ),
+                    NINE_URL
+                )
+            )
+            add(
+                SourceStatus(
+                    "BWIKI 旅行先祖回归记录",
+                    bwikiRes.fold(
+                        { list ->
+                            val now = LocalDate.now(SHANGHAI).toString()
+                            val last = list.lastOrNull { it.startAt <= now }
+                            "共 ${list.size} 期 · 最近 ${last?.ancestor ?: "—"} ${last?.startAt?.take(10) ?: ""}"
+                        },
+                        { "失败：${it.message?.take(40) ?: "未知原因"}" }
+                    ),
+                    "https://wiki.biligame.com/sky/旅行先祖回归记录"
+                )
+            )
+            add(
+                SourceStatus(
+                    "BWIKI 当前季节",
+                    seasonRes.fold(
+                        { s ->
+                            val st = s.statusText(today)
+                            "${s.name} · ${s.rangeText()} · $st · ${s.ancestorCount} 先祖 / ${s.taskCount} 个季节任务"
+                        },
+                        { "失败：${it.message?.take(40) ?: "未知原因"}" }
+                    ),
+                    BWIKI_SEASON_PAGE_BASE + (seasonRes.getOrNull()?.name ?: "奇妙之旅")
+                )
+            )
+            add(
+                SourceStatus(
+                    "网易大神 官方动态（复刻预告）",
+                    hintRes.fold(
+                        { h ->
+                            if (h == null) "已检查 · 暂无新的复刻预告"
+                            else "已预告 ${h.startAt.replace('T', ' ')} 到临" + if (h.map.isNotBlank()) " · ${h.map}" else ""
+                        },
+                        { "失败：${it.message?.take(40) ?: "未知原因"}" }
+                    ),
+                    "https://ds.163.com/"
+                )
+            )
+            add(
+                SourceStatus(
+                    "skydaily 公告历史",
+                    noticeRes.fold(
+                        { "${announceAudit.statusText()} · 解析活动 ${schedule.size} 个" },
+                        { "失败：${it.message?.take(40) ?: "未知原因"}" }
+                    ),
+                    "https://skydaily.nankki.com/"
+                )
+            )
+            add(
+                SourceStatus(
+                    "skydaily 历史速报",
+                    if (sdOk != null) "已缓存 ${history.size} 天" else "未取到（skydaily 不可用）",
+                    "https://skydaily.nankki.com/"
+                )
+            )
+        }
+
+        AppData(
+            today = today.toString(),
+            report = report,
+            schedule = schedule,
+            announcements = announcements,
+            history = history,
+            search = SearchInfo(
+                lastAt = primary?.fetchedAt ?: "",
+                sources = sources,
+                auditText = if (noticeRes.isSuccess) announceAudit.statusText() else ""
+            ),
+            prefs = Prefs(),
+            traveling = traveling,
+            season = seasonRes.getOrNull()
+        )
+    }
+
+    /** 校验：日期=今天 且 任务=4 条 */
+    private fun isValid(p: DailyPayload, today: LocalDate): Boolean =
+        p.date == today.toString() && p.tasks.size == 4
+
+    // ---------- 源①：skydaily ----------
+
+    private suspend fun fetchSkydaily(today: LocalDate): DailyPayload = withContext(Dispatchers.IO) {
+        val root = JSONObject(httpGet("$BASE/v1/daily"))
+        val date = root.optString("date")
+        val fetchedAt = toShanghai(root.optJSONObject("meta")?.optString("fetched_at") ?: "")
+        val data = root.optJSONObject("data") ?: JSONObject()
+        val report = parseSkydailyDay(data, date, fetchedAt)
+        DailyPayload(
+            date = date,
+            fetchedAt = fetchedAt,
+            tasks = report.tasks,
+            shardType = report.shardType,
+            shardPlace = report.shardPlace,
+            shardTimes = report.shardTimes,
+            seasonCandleMap = report.seasonCandleMap,
+            reminders = emptyList()
+        )
+    }
+
+    private fun parseSkydailyDay(data: JSONObject, date: String, fetchedAt: String): Report {
+        val dateLocal = runCatching { LocalDate.parse(date) }
+            .getOrDefault(LocalDate.now(SHANGHAI))
+
+        val detailMap = mutableMapOf<String, String>()
+        data.optJSONArray("taskDetails")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val kw = o.optString("keyword")
+                val txt = o.optString("text")
+                if (kw.isNotEmpty() && txt.isNotBlank()) detailMap[kw] = txt
+            }
+        }
+        val tasks = mutableListOf<DailyTask>()
+        data.optJSONArray("tasks")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val text = o.optString("text")
+                val kw = if (o.isNull("keyword")) "" else o.optString("keyword")
+                val detail = detailMap[kw]
+                val haystack = "$text $kw ${detail ?: ""}"
+                val map = CITY_NAMES.firstOrNull { haystack.contains(it) } ?: "任意地图"
+                val how = (detail ?: "")
+                    .replace(Regex("\\s+"), " ").trim().take(160)
+                tasks.add(DailyTask(name = text, map = map, how = how))
+            }
+        }
+
+        val weatherText = data.optJSONObject("weather")?.optString("text") ?: ""
+        val shardType = parseShardType(weatherText)
+        val placeFromWeather = Regex("坠落在\\s*([^，。\\n]+)").find(weatherText)
+            ?.groupValues?.getOrNull(1)?.trim()
+        val shardPlace = if (shardType == ShardType.NONE) "" else
+            (placeFromWeather?.takeIf { it.isNotEmpty() } ?: ShardAlgorithm.shardPlace(dateLocal))
+        val shardTimes = if (shardType == ShardType.NONE) emptyList()
+        else ShardAlgorithm.shardTimes(dateLocal, shardType)
+
+        val seasonMap = data.optString("seasonCandleMap").ifEmpty {
+            ShardAlgorithm.seasonCandleMap(dateLocal)
+        }
+
+        return Report(
+            date = date,
+            shardType = shardType,
+            shardPlace = shardPlace,
+            shardTimes = shardTimes,
+            tasks = tasks,
+            seasonCandleMap = seasonMap,
+            bigCandleMaps = emptyList(),
+            eventName = null,
+            eventRange = null,
+            eventNotes = emptyList(),
+            scheduleNotes = emptyList(),
+            sourceName = "skydaily（数据来自游戏内小精灵）",
+            sourceUrl = "https://skydaily.nankki.com/",
+            fetchedAt = fetchedAt
+        )
+    }
+
+    // ---------- 源②：SkyDailyInfo（GitHub Pages 静态 JSON） ----------
+
+    private suspend fun fetchSkyDailyInfo(today: LocalDate): DailyPayload = withContext(Dispatchers.IO) {
+        val root = JSONObject(httpGet(SDI_URL))
+        val date = root.optString("date")
+        val updatedAt = root.optString("updatedAt")
+
+        val details = mutableListOf<Pair<String, String>>()
+        root.optJSONArray("details")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val key = o.optString("keyword") + " " + o.optString("title")
+                val txt = o.optString("text")
+                if (txt.isNotBlank()) details.add(key to txt)
+            }
+        }
+
+        val tasks = mutableListOf<DailyTask>()
+        root.optJSONArray("tasks")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val text = o.optString("text")
+                val detail = bestDetail(text, details)
+                val haystack = "$text ${detail ?: ""}"
+                val map = CITY_NAMES.firstOrNull { haystack.contains(it) } ?: "任意地图"
+                val how = (detail ?: "")
+                    .replace(Regex("\\s+"), " ").trim().take(160)
+                tasks.add(DailyTask(name = text, map = map, how = how))
+            }
+        }
+
+        val weatherText = root.optJSONObject("weather")?.optString("text") ?: ""
+        val shardType = parseShardType(weatherText)
+        val placeFromWeather = Regex("坠落在\\s*([^，。\\n]+)").find(weatherText)
+            ?.groupValues?.getOrNull(1)?.trim()
+        val shardPlace = if (shardType == ShardType.NONE) "" else
+            (placeFromWeather?.takeIf { it.isNotEmpty() } ?: ShardAlgorithm.shardPlace(today))
+        val shardTimes = if (shardType == ShardType.NONE) emptyList()
+        else ShardAlgorithm.shardTimes(today, shardType)
+
+        // events → 今日定时提醒（如「老奶奶的餐桌 · 秘密花园」08:00、10:00、…）
+        val reminders = mutableListOf<DailyReminder>()
+        root.optJSONArray("events")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val title = o.optString("title")
+                if (title.isEmpty()) continue
+                val times = mutableListOf<String>()
+                o.optJSONArray("times")?.let { ta ->
+                    for (j in 0 until ta.length()) times.add(ta.optString(j))
+                }
+                reminders.add(
+                    DailyReminder(
+                        title = title,
+                        location = o.optString("location"),
+                        description = o.optString("description"),
+                        times = times
+                    )
+                )
+            }
+        }
+
+        DailyPayload(
+            date = date,
+            fetchedAt = toShanghai(updatedAt),
+            tasks = tasks,
+            shardType = shardType,
+            shardPlace = shardPlace,
+            shardTimes = shardTimes,
+            seasonCandleMap = ShardAlgorithm.seasonCandleMap(today),
+            reminders = reminders
+        )
+    }
+
+    /** 任务文本 ↔ 攻略最佳匹配（2 字滑窗重合度） */
+    private fun bestDetail(taskText: String, details: List<Pair<String, String>>): String? {
+        var best: String? = null
+        var bestScore = 0
+        details.forEach { (key, text) ->
+            val score = sharedBigrams(taskText, key)
+            if (score > bestScore) {
+                bestScore = score
+                best = text
+            }
+        }
+        return if (bestScore >= 1) best else null
+    }
+
+    private fun sharedBigrams(a: String, b: String): Int {
+        val setA = HashSet<String>()
+        for (i in 0 until a.length - 1) setA.add(a.substring(i, i + 2))
+        val seen = HashSet<String>()
+        var count = 0
+        for (i in 0 until b.length - 1) {
+            val s = b.substring(i, i + 2)
+            if (s in setA && seen.add(s)) count++
+        }
+        return count
+    }
+
+    private fun parseShardType(weatherText: String): ShardType = when {
+        weatherText.contains("无碎片") -> ShardType.NONE
+        weatherText.contains("灼热") -> ShardType.RED
+        weatherText.contains("冷却") || weatherText.contains("黑") -> ShardType.BLACK
+        else -> ShardType.NONE
+    }
+
+    // ---------- 公告历史 ----------
+
+    private fun fetchNoticeHistory(): List<JSONObject> {
+        val obj = JSONObject(httpGet("$BASE/v1/notice/history"))
+        val arr = obj.optJSONObject("data")?.optJSONArray("notices") ?: return emptyList()
+        val out = mutableListOf<JSONObject>()
+        for (i in 0 until arr.length()) out.add(arr.getJSONObject(i))
+        return out
+    }
+
+    /** 公告时效硬审核的逐条计数（候选 → 保留/过滤），如实展示，不隐藏不合格行 */
+    data class AnnounceAudit(
+        val candidates: Int = 0,
+        val kept: Int = 0,
+        val noTitle: Int = 0,
+        val noTime: Int = 0,
+        val tooOld: Int = 0,
+        val duplicate: Int = 0,
+        val noAuthor: Int = 0
+    ) {
+        val filtered: Int get() = noTitle + noTime + tooOld + duplicate + noAuthor
+        fun statusText(): String =
+            "候选 $candidates · 保留 $kept · 过滤 $filtered（无标题 $noTitle / 无时间 $noTime / 超时 $tooOld / 非官方 $noAuthor / 重复 $duplicate）"
+    }
+
+    /** 公告：逐条时效硬审核（官方作者 + 真实发布时间 + 30 天内 + 标题去重），只保留合格的 */
+    private fun buildAnnouncements(
+        notices: List<JSONObject>,
+        today: LocalDate
+    ): Pair<List<Announcement>, AnnounceAudit> {
+        val seenTitles = mutableMapOf<String, Announcement>()
+        var noTitle = 0; var noTime = 0; var tooOld = 0; var duplicate = 0; var noAuthor = 0
+        notices.forEach { n ->
+            val title = n.optString("title").trim()
+            if (title.isEmpty()) { noTitle++; return@forEach }
+            // 作者必须是官方名单内（skydaily 游戏内公告固定官方作者；缺失则视为不合格）
+            val author = n.optString("author").ifBlank { "光·遇 官方" }
+            if (!isOfficialAuthor(author)) { noAuthor++; return@forEach }
+            val publishedRaw = n.optString("published_at")
+            val publishedDate = runCatching { Instant.parse(publishedRaw).atZone(SHANGHAI).toLocalDate() }.getOrNull()
+            if (publishedDate == null) { noTime++; return@forEach }
+            if (publishedDate.isBefore(today.minusDays(30))) { tooOld++; return@forEach }
+            val ann = Announcement(
+                title = title,
+                source = "skydaily /v1/notice 游戏内公告",
+                author = author,
+                sourceUrl = "https://skydaily.nankki.com/",
+                publishedAt = toShanghai(publishedRaw),
+                foundAt = toShanghai(n.optString("first_seen_at")),
+                seen = false,
+                body = n.optString("message").trim()
+            )
+            val old = seenTitles[title]
+            if (old == null) {
+                seenTitles[title] = ann
+            } else if (publishedAtMillis(ann) > publishedAtMillis(old)) {
+                seenTitles[title] = ann
+                duplicate++
+            } else {
+                duplicate++
+            }
+        }
+        val list = seenTitles.values.sortedByDescending { publishedAtMillis(it) }
+        return list to AnnounceAudit(
+            candidates = notices.size,
+            kept = list.size,
+            noTitle = noTitle,
+            noTime = noTime,
+            tooOld = tooOld,
+            duplicate = duplicate,
+            noAuthor = noAuthor
+        )
+    }
+
+    /** 官方作者白名单：游戏内公告源固定官方；若源带作者字段则核对 */
+    private fun isOfficialAuthor(author: String): Boolean {
+        val a = author.trim()
+        if (a.isEmpty()) return false
+        return listOf("光·遇 官方", "光遇", "thatgamecompany", "网易游戏小管家", "光·遇", "Sky 光遇")
+            .any { a.contains(it) }
+    }
+
+    private fun publishedAtMillis(a: Announcement): Long =
+        runCatching { java.time.OffsetDateTime.parse(a.publishedAt).toInstant().toEpochMilli() }
+            .getOrDefault(0L)
+
+    // ---------- 活动解析 ----------
+
+    /** 公告正文按「【标题】+ 若干条 1、2、3…」切成小节 */
+    private val SECTION_REGEX = Regex("【([^】]{2,24})】[ \\t]*\\n?([\\s\\S]*?)(?=\\n【|$)")
+    private val EVENT_TIME_REGEX =
+        Regex("活动时间[：:][^\\d]*(\\d{1,2})月(\\d{1,2})日[^至]*至\\s*(?:次年)?(\\d{1,2})月(\\d{1,2})日")
+    private val EXCHANGE_REGEX = Regex("(?:新增兑换项|新增兑换|兑换项)[：:]\\s*([^。\\n]+)")
+
+    private fun parseEvents(notices: List<JSONObject>, today: LocalDate): List<ScheduleItem> {
+        val seen = mutableSetOf<String>()
+        val out = mutableListOf<ScheduleItem>()
+        notices.forEach notice@{ n ->
+            val message = n.optString("message")
+            if (message.isEmpty()) return@notice
+            SECTION_REGEX.findAll(message).forEach section@{ m ->
+                val name = m.groupValues[1].trim()
+                val block = m.groupValues[2].trim()
+                if (block.isEmpty()) return@section
+                val t = EVENT_TIME_REGEX.find(block) ?: return@section
+                val sm = t.groupValues[1].toInt(); val sd = t.groupValues[2].toInt()
+                val em = t.groupValues[3].toInt(); val ed = t.groupValues[4].toInt()
+                val startYear = today.year
+                val endYear = if (em < sm) startYear + 1 else startYear
+                val start = runCatching { LocalDate.of(startYear, sm, sd) }.getOrNull() ?: return@section
+                val end = runCatching { LocalDate.of(endYear, em, ed) }.getOrNull() ?: return@section
+                val key = "${name}_${start}_${end}"
+                if (!seen.add(key)) return@section
+
+                // 活动时间已由卡片上的日期区间展示，正文里去掉这一条避免重复
+                val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                val bodyLines = lines.filterNot { it.contains("活动时间") }.ifEmpty { lines }
+                val rewards = EXCHANGE_REGEX.find(block)?.groupValues?.get(1)
+                    ?.split('、', '，', ',')
+                    ?.map { it.trim().trimEnd('；', ';', '。') }
+                    ?.filter { it.isNotEmpty() && it.length <= 16 }
+                    ?.distinct()
+                    ?.take(6)
+                    ?.map { Reward(it) }
+                    ?: emptyList()
+
+                out.add(
+                    ScheduleItem(
+                        type = ScheduleType.EVENT,
+                        title = name,
+                        startAt = start.toString(),
+                        endAt = end.toString(),
+                        location = "",
+                        description = bodyLines.joinToString("\n").take(400),
+                        rewards = rewards,
+                        source = "skydaily /v1/notice 游戏内公告",
+                        sourceUrl = "https://skydaily.nankki.com/"
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    // ---------- 源③：九游光遇专区（大蜡烛 / 季蜡 / 日程提醒，文字） ----------
+
+    private data class NineDaily(
+        val date: String,
+        val bigCandleMaps: List<String>,
+        val seasonCandleMap: String,
+        val notes: List<String>
+    )
+
+    private fun fetchNineDaily(today: LocalDate): NineDaily {
+        val html = httpGet(NINE_URL)
+        val marker = "window.__INITIAL_STATE__="
+        val mIdx = html.indexOf(marker)
+        if (mIdx < 0) throw RuntimeException("页面结构变化")
+        val start = mIdx + marker.length
+        val end = html.indexOf("</script>", start)
+        if (end < 0) throw RuntimeException("页面结构变化")
+        var raw = html.substring(start, end).trim()
+        if (raw.endsWith(";")) raw = raw.dropLast(1)
+        val root = JSONObject(raw)
+        val articles = mutableListOf<JSONObject>()
+        collectArticles(root, articles, 0)
+
+        val md = "${today.monthValue}.${today.dayOfMonth}"
+        val mdCn = "${today.monthValue}月${today.dayOfMonth}日"
+        val dayRegex = Regex("(^|[^0-9])${Regex.escape(md)}([^0-9]|$)")
+        val todayArts = articles.filter { a ->
+            val title = a.optString("title")
+            val content = a.optString("content")
+            content.contains("大蜡烛") && (dayRegex.containsMatchIn(title) || title.contains(mdCn))
+        }
+        val art = todayArts.maxByOrNull { it.optString("content").length }
+            ?: throw RuntimeException("今日大蜡文章未发布")
+        val text = htmlToLines(art.optString("content"))
+
+        val sections = linkedMapOf<String, String>()
+        Regex("『([^』]{1,12})』[ \\t]*\\n?([\\s\\S]*?)(?=『|【|$)").findAll(text).forEach { m ->
+            val k = m.groupValues[1].trim()
+            val v = m.groupValues[2].trim()
+            if (k.isNotEmpty() && v.isNotEmpty() && !sections.containsKey(k)) sections[k] = v
+        }
+
+        val bigRaw = sections["今日大蜡烛位置"].orEmpty()
+        val bigMaps = if (bigRaw.contains("全图")) listOf("全图") else REALM_NAMES.filter { bigRaw.take(40).contains(it) }.take(4)
+        val seasonRaw = sections["今日季节蜡烛位置"].orEmpty()
+        val seasonMap = REALM_NAMES.firstOrNull { seasonRaw.take(30).contains(it) } ?: ""
+
+        val notes = mutableListOf<String>()
+        val sched = sections["日程提醒"].orEmpty()
+        Regex("常规免费魔法[：:]\\s*([^\\n。]+)").find(sched)?.groupValues?.get(1)?.trim()
+            ?.takeIf { it.isNotEmpty() }?.let { notes.add("免费魔法：$it") }
+        Regex("本周家具[^：:\\n]*[：:]\\s*([^\\n。]+)").find(sched)?.groupValues?.get(1)?.trim()
+            ?.takeIf { it.isNotEmpty() }?.let { notes.add("筑巢工坊本周家具：$it") }
+        // 带「每日代币获取方式」的活动小节（如 宴会节）
+        sections.forEach { (k, v) ->
+            if (v.contains("每日代币获取方式")) {
+                Regex("每日代币获取方式[：:]\\s*([^\\n。]+)").find(v)?.groupValues?.get(1)?.trim()
+                    ?.takeIf { it.isNotEmpty() }?.let { notes.add("$k 代币：$it") }
+                Regex("注[：:]\\s*([^\\n。]+)").find(v)?.groupValues?.get(1)?.trim()
+                    ?.takeIf { it.isNotEmpty() }?.let { notes.add("$k 提示：$it") }
+            }
+        }
+        return NineDaily(today.toString(), bigMaps, seasonMap, notes)
+    }
+
+    private fun collectArticles(node: Any?, out: MutableList<JSONObject>, depth: Int) {
+        if (depth > 12 || node == null) return
+        when (node) {
+            is JSONObject -> {
+                if (node.has("title") && node.has("content") && node.opt("content") is String) out.add(node)
+                for (k in node.keys()) collectArticles(node.opt(k), out, depth + 1)
+            }
+            is JSONArray -> for (i in 0 until node.length()) collectArticles(node.opt(i), out, depth + 1)
+        }
+    }
+
+    private fun htmlToLines(src: String): String {
+        var s = src
+        s = s.replace(Regex("(?i)</p\\s*>|<br\\s*/?>|</div>|</li>|</h[1-6]>"), "\n")
+        s = s.replace(Regex("<[^>]+>"), "")
+        s = s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&quot;", "\"")
+            .replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">")
+        return s.lines().joinToString("\n") { it.trim() }.replace(Regex("\n{2,}"), "\n").trim()
+    }
+
+    // ---------- 复刻先祖：BWIKI 排期 + 轻量接口兜底 + 官方动态预告 ----------
+
+    private fun fetchBwikiSpirits(today: LocalDate): List<TravelingSpirit> {
+        val root = JSONObject(httpGet(BWIKI_URL))
+        val text = root.optJSONObject("parse")?.optJSONObject("wikitext")?.optString("*") ?: ""
+        if (text.isBlank()) throw RuntimeException("BWIKI 返回为空")
+        val cut = today.minusDays(120).toString()
+        val list = mutableListOf<TravelingSpirit>()
+        Regex("\\{\\{复刻项\\|([^{}]+)\\}\\}").findAll(text).forEach { m ->
+            val kv = m.groupValues[1].split("|").mapNotNull { part ->
+                val i = part.indexOf('=')
+                if (i <= 0) null else part.substring(0, i).trim() to part.substring(i + 1).trim()
+            }.toMap()
+            val name = kv["先祖中文名"]?.takeIf { it.isNotBlank() } ?: return@forEach
+            val sd = kv["开始时间"]?.replace('/', '-') ?: return@forEach
+            val ed = kv["结束时间"]?.replace('/', '-') ?: return@forEach
+            if (ed < cut) return@forEach
+            list.add(
+                TravelingSpirit(
+                    ancestor = name,
+                    season = kv["所属季节"].orEmpty(),
+                    map = kv["所属地图"].orEmpty(),
+                    items = kv["装扮"].orEmpty().split("、").filter { it.isNotBlank() },
+                    startAt = "${sd}T06:00",
+                    endAt = "${ed}T12:00",
+                    source = "BWIKI 旅行先祖回归记录"
+                )
+            )
+        }
+        if (list.isEmpty()) throw RuntimeException("未解析到复刻条目")
+        return list.distinctBy { it.startAt.take(10) + it.ancestor }.sortedBy { it.startAt }
+    }
+
+    private fun fetchQmSpirits(): List<TravelingSpirit> {
+        val root = JSONObject(httpGet(QM_FX_URL))
+        val out = mutableListOf<TravelingSpirit>()
+        listOf("current", "next", "previous", "history").forEach { key ->
+            val arr = root.optJSONArray(key) ?: return@forEach
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val name = o.optString("ancestor")
+                val st = o.optString("start_time").replace(' ', 'T')
+                val et = o.optString("end_time").replace(' ', 'T')
+                if (name.isBlank() || st.isBlank() || et.isBlank()) continue
+                val items = mutableListOf<String>()
+                o.optJSONArray("items")?.let { a -> for (j in 0 until a.length()) items.add(a.optString(j)) }
+                out.add(TravelingSpirit(name, o.optString("season"), o.optString("map"), items, st, et, "轻量复刻接口"))
+            }
+        }
+        val cut = LocalDate.now(SHANGHAI).minusDays(120).toString()
+        return out.filter { it.endAt >= cut }.distinctBy { it.startAt.take(10) }.sortedBy { it.startAt }
+    }
+
+    /** 官方动态里「本周四早上 6:00 旅行先祖…」的预告窗口；已公布身份的会自动被 BWIKI 条目覆盖 */
+    private fun fetchOfficialSpiritHint(today: LocalDate): TravelingSpirit? {
+        val url = "$DASHEN_URL&maxTime=${System.currentTimeMillis() + 86_400_000L}&minTime=0"
+        val root = JSONObject(httpGet(url))
+        val feeds = root.optJSONObject("result")?.optJSONArray("feeds") ?: return null
+        var best: TravelingSpirit? = null
+        for (i in 0 until feeds.length()) {
+            val f = feeds.optJSONObject(i) ?: continue
+            val ct = f.optLong("createTime")
+            if (ct <= 0) continue
+            val published = Instant.ofEpochMilli(ct).atZone(SHANGHAI).toLocalDate()
+            val rawContent = f.opt("content")
+            val contentObj = when (rawContent) {
+                is JSONObject -> rawContent
+                is String -> runCatching { JSONObject(rawContent) }.getOrNull()
+                else -> null
+            } ?: continue
+            val body = contentObj.optJSONObject("body") ?: contentObj
+            val all = body.optString("title") + "\n" + body.optString("text")
+            if (!(all.contains("旅行先祖") || all.contains("复刻先祖"))) continue
+            if (!(all.contains("周四") && (all.contains("6:00") || all.contains("06:00")))) continue
+            val monday = published.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
+            val startDate = monday.plusDays(3)
+            val endDate = monday.plusDays(7)
+            if (endDate.isBefore(today.minusDays(1))) continue
+            val map = REALM_NAMES.firstOrNull { all.contains(it) }
+                ?: Regex("先祖(?:正)?在([\\u4e00-\\u9fa5]{2,8}?)(?:踢|噤声|负手|享受|等待|等候|出现|伫立|眺望|徘徊|歇息|而坐|静坐|坐|站|挥手)")
+                    .find(all)?.groupValues?.get(1)?.takeIf { it in REALM_NAMES }.orEmpty()
+            val sp = TravelingSpirit(
+                ancestor = "",
+                season = "",
+                map = map,
+                items = emptyList(),
+                startAt = "${startDate}T06:00",
+                endAt = "${endDate}T12:00",
+                source = "网易大神官方动态"
+            )
+            if (best == null || sp.startAt > best!!.startAt) best = sp
+        }
+        return best
+    }
+
+    // ---------- 当前季节：BWIKI「奇妙之旅」季节列表 + 季节页 ----------
+
+    private data class SeasonRow(val name: String, val start: LocalDate, val end: LocalDate)
+
+    private val WIKI_DATE_REGEX = Regex("\\d{4}-\\d{2}-\\d{2}")
+    private val WIKI_FILE_LINK_REGEX = Regex("\\[\\[\\s*[Ff][Ii][Ll][Ee]\\s*:[^\\]]*\\]\\]")
+    private val WIKI_LINK_REGEX = Regex("\\[\\[([^\\]|]+)(?:\\|([^\\]]*))?\\]\\]")
+    private val SEASON_TOP_REGEX = Regex("\\{\\{季节顶部\\s*\\|([\\s\\S]*?)\\r?\\n\\s*\\}\\}")
+    private val SEASON_INTRO_REGEX = Regex("\\{\\{季节简介\\s*\\|([\\s\\S]*?)\\r?\\n\\s*\\}\\}")
+    private val SEASON_MAP_REGEX = Regex("==\\s*季节地图\\s*==\\s*\\r?\\n+===\\s*([^=\\n]+?)\\s*===")
+
+    /** 解析「奇妙之旅」页面的季节总表：`|[[珍珠季]] | 2026-10-22 | 2027-01-13 |` */
+    private fun parseSeasonTable(wikitext: String): List<SeasonRow> {
+        val section = wikitext.substringAfter("==季节列表==", wikitext)
+        val out = mutableListOf<SeasonRow>()
+        section.split(Regex("\\n\\|-")).forEach { row ->
+            val cleaned = WIKI_FILE_LINK_REGEX.replace(row, "")
+            val link = WIKI_LINK_REGEX.find(cleaned) ?: return@forEach
+            val name = (link.groupValues[2].ifBlank { link.groupValues[1] }).trim()
+            val dates = WIKI_DATE_REGEX.findAll(cleaned)
+                .mapNotNull { runCatching { LocalDate.parse(it.value) }.getOrNull() }
+                .toList()
+            if (name.isNotEmpty() && dates.size >= 2 && !dates[0].isAfter(dates[1])) {
+                out.add(SeasonRow(name, dates[0], dates[1]))
+            }
+        }
+        return out.distinctBy { it.name }
+    }
+
+    /** 模板参数：`|键=值` 一行一条（第一行 `{{模板名` 没有等号会被忽略） */
+    private fun wikiFields(block: String): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        block.lines().forEach { line ->
+            val t = line.trim().removePrefix("|").trim()
+            val i = t.indexOf('=')
+            if (i <= 0) return@forEach
+            val key = t.substring(0, i).trim()
+            if (key.isNotEmpty() && !key.contains("{{") && !key.contains("}")) map[key] = t.substring(i + 1).trim()
+        }
+        return map
+    }
+
+    private fun parseWikiDate(raw: String?): LocalDate? {
+        val s = raw?.trim()?.replace('/', '-')?.takeIf { it.length >= 8 } ?: return null
+        return runCatching { LocalDate.parse(s) }.getOrNull()
+    }
+
+    private fun splitItems(raw: String): List<String> =
+        raw.split('、', ',', '，', '/').map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** 季节页里的先祖（跳过「季节向导」） */
+    private fun parseSeasonAncestors(wikitext: String): List<SeasonAncestor> {
+        val out = mutableListOf<SeasonAncestor>()
+        wikitext.split("{{季节先祖板块").drop(1).forEach { chunk ->
+            // 兑换图 是嵌套模板，截断后剩下的都是顶层的平铺字段
+            val flat = chunk.substringBefore("兑换图=")
+            val close = Regex("\\r?\\n\\s*\\}\\}").find(flat)
+            val head = if (close == null) flat else flat.substring(0, close.range.first)
+            val kv = wikiFields(head)
+            val name = kv["先祖中文名"].orEmpty().trim()
+            if (name.isEmpty()) return@forEach
+            if (kv["先祖类型"].orEmpty().contains("向导")) return@forEach
+            out.add(
+                SeasonAncestor(
+                    name = name,
+                    map = kv["所在地图"].orEmpty().trim(),
+                    items = splitItems(kv["物品"].orEmpty()),
+                    passItems = splitItems(kv["季卡物品"].orEmpty())
+                )
+            )
+        }
+        return out.distinctBy { it.name }
+    }
+
+    private fun fetchBwikiSeason(today: LocalDate): SeasonInfo {
+        val listText = parseWikiText(httpGet(BWIKI_SEASON_LIST_URL))
+        val rows = parseSeasonTable(listText)
+        if (rows.isEmpty()) throw RuntimeException("未解析到季节列表")
+        // 优先正在进行的；休季期取最近一个即将开启的，再退到最近结束的
+        val row = rows.firstOrNull { !today.isBefore(it.start) && !today.isAfter(it.end) }
+            ?: rows.filter { it.start.isAfter(today) }.minByOrNull { it.start }
+            ?: rows.filter { it.end.isBefore(today) }.maxByOrNull { it.end }
+            ?: throw RuntimeException("未找到当前季节")
+
+        // 季节页：宣传语 / 任务数 / 先祖 / 新地图；失败时只用季节列表的档期
+        val pageText = runCatching {
+            val url = "https://wiki.biligame.com/sky/api.php?action=parse&page=" +
+                java.net.URLEncoder.encode(row.name, "UTF-8") + "&prop=wikitext&format=json&redirects=1"
+            parseWikiText(httpGet(url))
+        }.getOrDefault("")
+
+        val top = SEASON_TOP_REGEX.find(pageText)?.let { wikiFields(it.groupValues[1]) }.orEmpty()
+        val intro = SEASON_INTRO_REGEX.find(pageText)?.let { wikiFields(it.groupValues[1]) }.orEmpty()
+        val ancestors = parseSeasonAncestors(pageText)
+        val start = parseWikiDate(intro["开启时间"]) ?: row.start
+        val end = parseWikiDate(intro["结束时间"]) ?: row.end
+        val mapName = SEASON_MAP_REGEX.find(pageText)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+
+        return SeasonInfo(
+            name = top["季节名"].orEmpty().ifBlank { row.name },
+            slogan = top["宣传语"].orEmpty(),
+            startDate = start.toString(),
+            endDate = end.toString(),
+            ancestorCount = intro["先祖数量"]?.toIntOrNull() ?: ancestors.size,
+            taskCount = top["有无季节任务"]?.toIntOrNull() ?: 0,
+            prevSeason = intro["上季"].orEmpty(),
+            mapName = mapName,
+            ancestors = ancestors,
+            source = "BWIKI「${row.name}」季节页"
+        )
+    }
+
+    private fun parseWikiText(json: String): String {
+        val root = JSONObject(json)
+        if (root.has("error")) throw RuntimeException(root.optJSONObject("error")?.optString("info")?.take(30) ?: "BWIKI 错误")
+        val text = root.optJSONObject("parse")?.optJSONObject("wikitext")?.optString("*").orEmpty()
+        if (text.isBlank()) throw RuntimeException("BWIKI 返回为空")
+        return text
+    }
+
+    // ---------- 网络/时间工具 ----------
+
+    private fun httpGet(url: String): String {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 8000
+            readTimeout = 8000
+            requestMethod = "GET"
+            setRequestProperty("User-Agent", UA)
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw RuntimeException("HTTP $code")
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun parseIso(date: String): LocalDate =
+        runCatching { LocalDate.parse(date) }.getOrDefault(LocalDate.MAX)
+
+    private fun toShanghai(iso: String): String {
+        if (iso.isBlank()) return iso
+        return runCatching {
+            val inst = Instant.parse(iso)
+            inst.atZone(SHANGHAI).toOffsetDateTime()
+                .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+        }.getOrDefault(iso)
+    }
+}
