@@ -39,6 +39,11 @@ object SkyRepository {
 
     private const val BASE = "https://skydaily.nankki.com"
     private const val SDI_URL = "https://oivio-up.github.io/SkyDailyInfo/data.json"
+    /**
+     * skydaily 开源仓库（GuNanOvO/skydaily，MIT）的 data 分支静态镜像：
+     * history/daily/{date}.json 与线上 /v1/daily 同结构，线上 API 抓不到时用作备用通道。
+     */
+    private const val SKYDAILY_MIRROR = "https://raw.githubusercontent.com/GuNanOvO/skydaily/data/history/daily"
     /** 九游光遇专区（每日文章内嵌 JSON：大蜡烛/季蜡/日程提醒） */
     private const val NINE_URL = "https://a.9game.cn/skygy/"
     /** BWIKI 旅行先祖回归记录（复刻排期） */
@@ -55,8 +60,11 @@ object SkyRepository {
 
     private val SHANGHAI: ZoneId = ZoneId.of("Asia/Shanghai")
 
-    private val CITY_NAMES = listOf("云野", "雨林", "霞谷", "墓土", "禁阁", "晨岛", "遇境", "伊甸", "暴风眼")
-    private val REALM_NAMES = listOf("晨岛", "云野", "雨林", "霞谷", "墓土", "禁阁", "遇境", "云巢")
+    /** 地图名归一：游戏内正字是「暮土」，但部分来源会写成「墓土」，统一后再匹配 */
+    private fun normalizeRealm(s: String): String = s.replace("墓土", "暮土")
+
+    private val CITY_NAMES = listOf("云野", "雨林", "霞谷", "暮土", "禁阁", "晨岛", "遇境", "伊甸", "暴风眼")
+    private val REALM_NAMES = listOf("晨岛", "云野", "雨林", "霞谷", "暮土", "禁阁", "遇境", "云巢")
 
     /** 回看天数（文档：最近 30 天；限流 30 次/分，取 14 天更稳） */
     private const val HISTORY_DAYS = 14
@@ -70,13 +78,15 @@ object SkyRepository {
         val shardPlace: String,
         val shardTimes: List<ShardTime>,
         val seasonCandleMap: String,
-        val reminders: List<DailyReminder>
+        val reminders: List<DailyReminder>,
+        /** 是否走的 GitHub 静态镜像（线上 API 失败时兜底） */
+        val fromMirror: Boolean = false
     )
 
     fun isToday(date: String): Boolean =
         date == LocalDate.now(SHANGHAI).toString()
 
-    suspend fun fetchLive(): AppData = withContext(Dispatchers.IO) {
+    suspend fun fetchLive(userSources: List<UserSource> = emptyList()): AppData = withContext(Dispatchers.IO) {
         val today = LocalDate.now(SHANGHAI)
 
         // 1) 并发拉取：两个每日速报源 + 公告历史 + 九游（大蜡/日程）+ BWIKI 复刻 + 官方动态预告
@@ -87,6 +97,7 @@ object SkyRepository {
         var bwikiRes: Result<List<TravelingSpirit>> = Result.failure(RuntimeException("未请求"))
         var hintRes: Result<TravelingSpirit?> = Result.success(null)
         var seasonRes: Result<SeasonInfo> = Result.failure(RuntimeException("未请求"))
+        var userResults: List<Pair<UserSource, Result<UserFeed>>> = emptyList()
         coroutineScope {
             val sdD = async { runCatching { fetchSkydaily(today) } }
             val sdiD = async { runCatching { fetchSkyDailyInfo(today) } }
@@ -95,6 +106,9 @@ object SkyRepository {
             val bwikiD = async { runCatching { fetchBwikiSpirits(today) } }
             val hintD = async { runCatching { fetchOfficialSpiritHint(today) } }
             val seasonD = async { runCatching { fetchBwikiSeason(today) } }
+            val userD = userSources.filter { it.enabled }.map { src ->
+                async { src to runCatching { fetchUserFeed(src, today) } }
+            }
             sd = sdD.await()
             sdi = sdiD.await()
             noticeRes = noticeD.await()
@@ -102,12 +116,18 @@ object SkyRepository {
             bwikiRes = bwikiD.await()
             hintRes = hintD.await()
             seasonRes = seasonD.await()
+            userResults = userD.awaitAll()
         }
 
         val sdOk = sd.getOrNull()
         val sdiOk = sdi.getOrNull()
         val notices = noticeRes.getOrDefault(emptyList())
         val nineOk = nineRes.getOrNull()
+        // 用户自定义源（JSON 订阅）：只认「提供的字段」，用户给了就覆盖内置结果
+        val userFeeds = userResults.mapNotNull { (_, r) -> r.getOrNull() }
+        val userBig = userFeeds.firstOrNull { it.bigCandleMaps.isNotEmpty() }?.bigCandleMaps
+        val userSeason = userFeeds.firstOrNull { it.seasonCandleMap.isNotBlank() }?.seasonCandleMap?.takeIf { it.isNotBlank() }
+        val userNotes = userFeeds.flatMap { it.notes }.distinct()
 
         // 复刻排期：只用 BWIKI 公开条目（已移除来源不明的第三方「轻量接口」，避免不可追溯的数据源）；
         // 再并上官方动态的「已预告未公布」窗口
@@ -147,7 +167,9 @@ object SkyRepository {
                 val jobs = pastDates.map { d ->
                     async {
                         runCatching {
-                            val r = JSONObject(httpGet("$BASE/v1/daily/$d"))
+                            val r = runCatching { JSONObject(httpGet("$BASE/v1/daily/$d")) }
+                                .recoverCatching { JSONObject(httpGet("$SKYDAILY_MIRROR/$d.json")) }
+                                .getOrThrow()
                             val dateStr = r.optString("date").ifEmpty { d.toString() }
                             dateStr to parseSkydailyDay(
                                 r.optJSONObject("data") ?: JSONObject(),
@@ -169,12 +191,12 @@ object SkyRepository {
             shardPlace = primary.shardPlace,
             shardTimes = primary.shardTimes,
             tasks = primary.tasks,
-            seasonCandleMap = primary.seasonCandleMap.ifEmpty { nineOk?.seasonCandleMap ?: "" }.ifEmpty { ShardAlgorithm.seasonCandleMap(today) },
-            bigCandleMaps = nineOk?.bigCandleMaps ?: emptyList(),
+            seasonCandleMap = userSeason ?: primary.seasonCandleMap.ifEmpty { nineOk?.seasonCandleMap ?: "" }.ifEmpty { ShardAlgorithm.seasonCandleMap(today) },
+            bigCandleMaps = userBig ?: nineOk?.bigCandleMaps ?: emptyList(),
             eventName = activeEvent?.title,
             eventRange = activeEvent?.let { "${it.startAt.replace('-', '.')} - ${it.endAt.replace('-', '.')}" },
             eventNotes = emptyList(),
-            scheduleNotes = nineOk?.notes ?: emptyList(),
+            scheduleNotes = if (userNotes.isNotEmpty()) userNotes else nineOk?.notes ?: emptyList(),
             sourceName = if (primary === sdOk) "skydaily（数据来自游戏内小精灵）" else "SkyDailyInfo（GitHub Pages）",
             sourceUrl = if (primary === sdOk) "https://skydaily.nankki.com/" else "https://oivio-up.github.io/SkyDailyInfo/",
             fetchedAt = primary.fetchedAt,
@@ -187,10 +209,11 @@ object SkyRepository {
                 SourceStatus(
                     "skydaily 公开 API",
                     sd.fold(
-                        { "已取到 ${it.tasks.size} 条任务 · ${it.fetchedAt.take(16).replace('T', ' ')}" },
+                        { "已取到 ${it.tasks.size} 条任务 · ${it.fetchedAt.take(16).replace('T', ' ')}" + if (it.fromMirror) " · 来自 GitHub 镜像" else "" },
                         { "失败：${it.message?.take(40) ?: "未知原因"}" }
                     ),
-                    "https://skydaily.nankki.com/"
+                    "https://skydaily.nankki.com/",
+                    "第三方接口"
                 )
             )
             add(
@@ -200,7 +223,8 @@ object SkyRepository {
                         { "已取到 ${it.tasks.size} 条任务 · ${it.fetchedAt.take(16).replace('T', ' ')}" },
                         { "失败：${it.message?.take(40) ?: "未知原因"}" }
                     ),
-                    "https://oivio-up.github.io/SkyDailyInfo/"
+                    "https://oivio-up.github.io/SkyDailyInfo/",
+                    "开源数据"
                 )
             )
             add(
@@ -214,7 +238,8 @@ object SkyRepository {
                         },
                         { "失败：${it.message?.take(40) ?: "未知原因"}" }
                     ),
-                    NINE_URL
+                    NINE_URL,
+                    "网页抓取"
                 )
             )
             add(
@@ -228,7 +253,8 @@ object SkyRepository {
                         },
                         { "失败：${it.message?.take(40) ?: "未知原因"}" }
                     ),
-                    "https://wiki.biligame.com/sky/旅行先祖回归记录"
+                    "https://wiki.biligame.com/sky/旅行先祖回归记录",
+                    "Wiki 接口"
                 )
             )
             add(
@@ -241,7 +267,8 @@ object SkyRepository {
                         },
                         { "失败：${it.message?.take(40) ?: "未知原因"}" }
                     ),
-                    BWIKI_SEASON_PAGE_BASE + (seasonRes.getOrNull()?.name ?: "奇妙之旅")
+                    BWIKI_SEASON_PAGE_BASE + (seasonRes.getOrNull()?.name ?: "奇妙之旅"),
+                    "Wiki 接口"
                 )
             )
             add(
@@ -254,7 +281,8 @@ object SkyRepository {
                         },
                         { "失败：${it.message?.take(40) ?: "未知原因"}" }
                     ),
-                    "https://ds.163.com/"
+                    "https://ds.163.com/",
+                    "内部接口"
                 )
             )
             add(
@@ -264,16 +292,43 @@ object SkyRepository {
                         { "${announceAudit.statusText()} · 解析活动 ${schedule.size} 个" },
                         { "失败：${it.message?.take(40) ?: "未知原因"}" }
                     ),
-                    "https://skydaily.nankki.com/"
+                    "https://skydaily.nankki.com/",
+                    "第三方接口"
                 )
             )
             add(
                 SourceStatus(
                     "skydaily 历史速报",
                     if (sdOk != null) "已缓存 ${history.size} 天" else "未取到（skydaily 不可用）",
-                    "https://skydaily.nankki.com/"
+                    "https://skydaily.nankki.com/",
+                    "第三方接口"
                 )
             )
+            userSources.forEach { src ->
+                val res = userResults.firstOrNull { it.first.id == src.id }?.second
+                add(
+                    SourceStatus(
+                        src.name,
+                        when {
+                            !src.enabled -> "已停用"
+                            res == null -> "未请求"
+                            else -> res.fold(
+                                { f ->
+                                    val parts = buildList {
+                                        if (f.bigCandleMaps.isNotEmpty()) add("大蜡 ${f.bigCandleMaps.joinToString("、")}")
+                                        if (f.seasonCandleMap.isNotBlank()) add("季蜡 ${f.seasonCandleMap}")
+                                        if (f.notes.isNotEmpty()) add("备注 ${f.notes.size} 条")
+                                    }.ifEmpty { listOf("已取到（未提供可用字段）") }
+                                    parts.joinToString(" · ")
+                                },
+                                { "失败：${it.message?.take(40) ?: "未知原因"}" }
+                            )
+                        },
+                        src.url,
+                        "用户订阅"
+                    )
+                )
+            }
         }
 
         AppData(
@@ -300,7 +355,14 @@ object SkyRepository {
     // ---------- 源①：skydaily ----------
 
     private suspend fun fetchSkydaily(today: LocalDate): DailyPayload = withContext(Dispatchers.IO) {
-        val root = JSONObject(httpGet("$BASE/v1/daily"))
+        // 线上 API 优先；失败则退回 GitHub 上的 MIT 开源镜像（同一份数据结构）
+        var fromMirror = false
+        val root = runCatching { JSONObject(httpGet("$BASE/v1/daily")) }
+            .recoverCatching {
+                fromMirror = true
+                JSONObject(httpGet("$SKYDAILY_MIRROR/${today}.json"))
+            }
+            .getOrThrow()
         val date = root.optString("date")
         val fetchedAt = toShanghai(root.optJSONObject("meta")?.optString("fetched_at") ?: "")
         val data = root.optJSONObject("data") ?: JSONObject()
@@ -313,7 +375,8 @@ object SkyRepository {
             shardPlace = report.shardPlace,
             shardTimes = report.shardTimes,
             seasonCandleMap = report.seasonCandleMap,
-            reminders = emptyList()
+            reminders = emptyList(),
+            fromMirror = fromMirror
         )
     }
 
@@ -337,7 +400,7 @@ object SkyRepository {
                 val text = o.optString("text")
                 val kw = if (o.isNull("keyword")) "" else o.optString("keyword")
                 val detail = detailMap[kw]
-                val haystack = "$text $kw ${detail ?: ""}"
+                val haystack = normalizeRealm("$text $kw ${detail ?: ""}")
                 val map = CITY_NAMES.firstOrNull { haystack.contains(it) } ?: "任意地图"
                 val how = (detail ?: "")
                     .replace(Regex("\\s+"), " ").trim().take(160)
@@ -399,7 +462,7 @@ object SkyRepository {
                 val o = arr.getJSONObject(i)
                 val text = o.optString("text")
                 val detail = bestDetail(text, details)
-                val haystack = "$text ${detail ?: ""}"
+                val haystack = normalizeRealm("$text ${detail ?: ""}")
                 val map = CITY_NAMES.firstOrNull { haystack.contains(it) } ?: "任意地图"
                 val how = (detail ?: "")
                     .replace(Regex("\\s+"), " ").trim().take(160)
@@ -629,6 +692,37 @@ object SkyRepository {
 
     // ---------- 源③：九游光遇专区（大蜡烛 / 季蜡 / 日程提醒，文字） ----------
 
+    /** 用户自定义源的解析结果（约定 JSON 字段） */
+    private data class UserFeed(
+        val bigCandleMaps: List<String>,
+        val seasonCandleMap: String,
+        val notes: List<String>
+    )
+
+    /**
+     * 用户自定义源：只按约定的 JSON 订阅格式解析，字段都可缺省：
+     * { "date": "2026-12-22", "bigCandleMaps": ["暮土"], "seasonCandleMap": "霞谷", "notes": ["免费魔法：…"] }
+     * date 存在且不是今天 → 视为未更新（不覆盖内置结果）。
+     */
+    private fun fetchUserFeed(src: UserSource, today: LocalDate): UserFeed {
+        val root = JSONObject(httpGet(src.url))
+        val date = root.optString("date").trim()
+        if (date.isNotBlank() && date != today.toString()) throw RuntimeException("数据日期 $date 不是今天")
+        val big = when (val v = root.opt("bigCandleMaps")) {
+            is JSONArray -> (0 until v.length()).map { v.optString(it).trim() }.filter { it.isNotEmpty() }
+            is String -> v.split("、", ",", "，").map { it.trim() }.filter { it.isNotEmpty() }
+            else -> emptyList()
+        }.map { normalizeRealm(it) }
+        val season = normalizeRealm(root.optString("seasonCandleMap").trim())
+        val notes = when (val v = root.opt("notes")) {
+            is JSONArray -> (0 until v.length()).map { v.optString(it).trim() }.filter { it.isNotEmpty() }
+            is String -> listOf(v.trim()).filter { it.isNotEmpty() }
+            else -> emptyList()
+        }
+        if (big.isEmpty() && season.isBlank() && notes.isEmpty()) throw RuntimeException("没有可用字段（大蜡/季蜡/备注）")
+        return UserFeed(big, season, notes)
+    }
+
     private data class NineDaily(
         val date: String,
         val bigCandleMaps: List<String>,
@@ -647,20 +741,33 @@ object SkyRepository {
         var raw = html.substring(start, end).trim()
         if (raw.endsWith(";")) raw = raw.dropLast(1)
         val root = JSONObject(raw)
-        val articles = mutableListOf<JSONObject>()
-        collectArticles(root, articles, 0)
 
         val md = "${today.monthValue}.${today.dayOfMonth}"
         val mdCn = "${today.monthValue}月${today.dayOfMonth}日"
         val dayRegex = Regex("(^|[^0-9])${Regex.escape(md)}([^0-9]|$)")
-        val todayArts = articles.filter { a ->
-            val title = a.optString("title")
-            val content = a.optString("content")
-            content.contains("大蜡烛") && (dayRegex.containsMatchIn(title) || title.contains(mdCn))
+        val isToday = { title: String -> dayRegex.containsMatchIn(title) || title.contains(mdCn) }
+
+        // 2026-12 起九游改版：每日攻略从「带 content 的资讯文章」变成社区帖子，
+        // 列表里只剩 summary 摘要 + moreAction 详情链接，正文要再抓一次帖子页。
+        val articles = mutableListOf<JSONObject>()
+        collectArticles(root, articles, 0)
+        val art = articles.filter { a ->
+            a.optString("content").contains("大蜡烛") && isToday(a.optString("title"))
+        }.maxByOrNull { it.optString("content").length }
+
+        val bodyHtml = if (art != null) {
+            art.optString("content")
+        } else {
+            val posts = mutableListOf<JSONObject>()
+            collectPosts(root, posts, 0)
+            val post = posts.filter { p ->
+                isToday(p.optString("title")) &&
+                    (p.optString("moreAction").contains("postsDetail") || p.optString("summary").contains("每日任务"))
+            }.maxByOrNull { it.optLong("publishTime") }
+                ?: throw RuntimeException("今日大蜡文章未发布")
+            fetchNinePostContent(post.optString("moreAction"))
         }
-        val art = todayArts.maxByOrNull { it.optString("content").length }
-            ?: throw RuntimeException("今日大蜡文章未发布")
-        val text = htmlToLines(art.optString("content"))
+        val text = htmlToLines(bodyHtml)
 
         val sections = linkedMapOf<String, String>()
         Regex("『([^』]{1,12})』[ \\t]*\\n?([\\s\\S]*?)(?=『|【|$)").findAll(text).forEach { m ->
@@ -669,9 +776,9 @@ object SkyRepository {
             if (k.isNotEmpty() && v.isNotEmpty() && !sections.containsKey(k)) sections[k] = v
         }
 
-        val bigRaw = sections["今日大蜡烛位置"].orEmpty()
+        val bigRaw = normalizeRealm(sections["今日大蜡烛位置"].orEmpty())
         val bigMaps = if (bigRaw.contains("全图")) listOf("全图") else REALM_NAMES.filter { bigRaw.take(40).contains(it) }.take(4)
-        val seasonRaw = sections["今日季节蜡烛位置"].orEmpty()
+        val seasonRaw = normalizeRealm(sections["今日季节蜡烛位置"].orEmpty())
         val seasonMap = REALM_NAMES.firstOrNull { seasonRaw.take(30).contains(it) } ?: ""
 
         val notes = mutableListOf<String>()
@@ -690,6 +797,54 @@ object SkyRepository {
             }
         }
         return NineDaily(today.toString(), bigMaps, seasonMap, notes)
+    }
+
+    /** 抓九游社区帖子详情页，取 postInfo.content（大蜡烛时段用） */
+    private fun fetchNinePostContent(url: String): String {
+        if (url.isBlank()) throw RuntimeException("帖子链接为空")
+        val html = httpGet(url)
+        val marker = "window.__INITIAL_DATA__="
+        val i = html.indexOf(marker)
+        if (i < 0) throw RuntimeException("帖子页结构变化")
+        var rest = html.substring(i + marker.length)
+        val scriptEnd = rest.indexOf("</script>")
+        if (scriptEnd > 0) rest = rest.substring(0, scriptEnd)
+        // JSON 后面还跟着 `;window.__Hyrule_context={}`
+        val tail = rest.indexOf(";window.")
+        if (tail > 0) rest = rest.substring(0, tail)
+        rest = rest.trim().trimEnd(';')
+        val content = findPostContent(JSONObject(rest), 0)
+            ?: throw RuntimeException("帖子正文未找到")
+        return content
+    }
+
+    private fun findPostContent(node: Any?, depth: Int): String? {
+        if (depth > 10 || node == null) return null
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("postInfo")?.let { pi ->
+                    val c = pi.optString("content")
+                    if (c.isNotEmpty()) return c
+                }
+                for (k in node.keys()) findPostContent(node.opt(k), depth + 1)?.let { return it }
+            }
+            is JSONArray -> for (i in 0 until node.length()) findPostContent(node.opt(i), depth + 1)?.let { return it }
+        }
+        return null
+    }
+
+    /** 帖子条目：有 title 和 moreAction/summary，但没有 content（正文在详情页） */
+    private fun collectPosts(node: Any?, out: MutableList<JSONObject>, depth: Int) {
+        if (depth > 12 || node == null) return
+        when (node) {
+            is JSONObject -> {
+                if (node.has("title") && (node.optString("moreAction").isNotEmpty() || node.has("summary"))) {
+                    out.add(node)
+                }
+                for (k in node.keys()) collectPosts(node.opt(k), out, depth + 1)
+            }
+            is JSONArray -> for (i in 0 until node.length()) collectPosts(node.opt(i), out, depth + 1)
+        }
     }
 
     private fun collectArticles(node: Any?, out: MutableList<JSONObject>, depth: Int) {

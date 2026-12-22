@@ -125,6 +125,11 @@ fun AppRoot() {
                 SheetContent(state = state, detail = detail)
             }
         }
+
+        // 独立「检索源」页面（通知页顶部按钮打开，整页覆盖）
+        if (state.showSources) {
+            com.example.sky1111.ui.sources.SourcesScreen(state = state, onBack = { state.showSources = false })
+        }
     }
 }
 

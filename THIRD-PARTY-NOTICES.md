@@ -6,11 +6,13 @@
 
 本 App 仅做公开信息的读取、整理与展示，不转载原站美术素材；数据与内容的版权归各来源所有：
 
-- **skydaily**（`skydaily.nankki.com`）——每日任务、攻略、碎石、季蜡、公告历史。
+- **skydaily**（`skydaily.nankki.com`）——每日任务、攻略、碎石、季蜡、公告历史；线上失败时退回其开源仓库 [GuNanOvO/skydaily](https://github.com/GuNanOvO/skydaily)（MIT）`data` 分支的静态 JSON 镜像。
 - **SkyDailyInfo**（`github.com/oivio-up/SkyDailyInfo`，MIT License）——每日任务与活动信息的备用源。
 - **九游光遇专区**（`a.9game.cn/skygy`）——大蜡烛地图、每日日程提醒。
 - **BWIKI 光·遇**（`wiki.biligame.com/sky`）——旅行先祖回归记录、奇妙之旅季节列表与季节页。
 - **网易大神 / 官方动态**——官方公告、复刻先祖预告。
+
+用户可在「检索源」页自行添加自定义数据源（JSON 订阅）：该地址与内容由用户自行提供并确认有权使用，App 不内置、不审核、不上传，相关责任由添加者自负。
 
 ## 商标与美术
 

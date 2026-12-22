@@ -111,7 +111,7 @@ object LocalCache {
         put("lastAt", s.lastAt)
         put("auditText", s.auditText)
         put("sources", JSONArray().apply {
-            s.sources.forEach { put(JSONObject().put("name", it.name).put("status", it.status).put("url", it.url)) }
+            s.sources.forEach { put(JSONObject().put("name", it.name).put("status", it.status).put("url", it.url).put("kind", it.kind)) }
         })
     }
 
@@ -252,7 +252,7 @@ object LocalCache {
         if (o == null) return SearchInfo("", emptyList())
         return SearchInfo(
             lastAt = o.str("lastAt"),
-            sources = o.objList("sources").map { SourceStatus(it.str("name"), it.str("status"), it.str("url")) },
+            sources = o.objList("sources").map { SourceStatus(it.str("name"), it.str("status"), it.str("url"), it.str("kind")) },
             auditText = o.str("auditText")
         )
     }

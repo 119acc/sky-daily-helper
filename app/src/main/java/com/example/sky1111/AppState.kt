@@ -8,6 +8,7 @@ import com.example.sky1111.data.SourceStatus
 import com.example.sky1111.data.LocalCache
 import com.example.sky1111.data.SkyRepository
 import com.example.sky1111.data.UpdateChecker
+import com.example.sky1111.data.UserSource
 import com.example.sky1111.data.emptyAppData
 import com.example.sky1111.notify.Reminders
 import com.example.sky1111.ui.components.TabDestination
@@ -72,6 +73,13 @@ class AppState(
     var detail by mutableStateOf<Detail?>(null)
         private set
 
+    /** 独立「检索源」页面是否展开（从通知页顶部按钮进入） */
+    var showSources by mutableStateOf(false)
+
+    /** 用户自己添加的数据源（JSON 订阅），存本机 SharedPreferences */
+    var userSources by mutableStateOf<List<UserSource>>(emptyList())
+        private set
+
     /** 今日页已手动关掉的公告横幅标题（切 Tab 回来不再弹） */
     var dismissedAnnouncement by mutableStateOf<String?>(null)
         private set
@@ -113,6 +121,7 @@ class AppState(
 
     init {
         // 先吃本地缓存：秒开、有上次的数据；随后在后台静默刷新（不出现全屏 loading）
+        userSources = loadUserSources()
         val cached = runCatching { LocalCache.load(appContext) }.getOrNull()
         if (cached != null && (cached.report.date.isNotEmpty() || cached.sources().isNotEmpty())) {
             applyCached(cached)
@@ -200,7 +209,7 @@ class AppState(
         syncing = true
         lastAttemptAt = System.currentTimeMillis()
         scope.launch {
-            runCatching { SkyRepository.fetchLive() }
+            runCatching { SkyRepository.fetchLive(userSources) }
                 .onSuccess { applyLive(it) }
                 .onFailure { err ->
                     applyFailure(err.message)
@@ -226,7 +235,7 @@ class AppState(
         if (now - lastAttemptAt >= interval) reload()
     }
 
-    fun refresh() {
+    fun refresh(force: Boolean = false) {
         if (refreshing) return
         val now = System.currentTimeMillis()
 
@@ -236,13 +245,15 @@ class AppState(
             scope.launch {
                 while (syncing) kotlinx.coroutines.delay(80)
                 refreshing = false
+                // 用户刚改过数据源（force）→ 等自动同步结束再补抓一次，确保新源生效
+                if (force) reload()
             }
             return
         }
 
         // 用户主动下拉 = 明确要看新数据：不再被「5 分钟防封」挡掉，
         // 只拦 8 秒内的连续下拉（手抖连点），提示稍后再试。
-        if (now - lastManualRefreshAt < MANUAL_REFRESH_GUARD_MS) {
+        if (!force && now - lastManualRefreshAt < MANUAL_REFRESH_GUARD_MS) {
             notice = RefreshNotice.TooSoon
             return
         }
@@ -250,7 +261,7 @@ class AppState(
         refreshing = true
         lastAttemptAt = now
         scope.launch {
-            runCatching { SkyRepository.fetchLive() }
+            runCatching { SkyRepository.fetchLive(userSources) }
                 .onSuccess { d ->
                     applyLive(d)
                     notice = when {
@@ -277,7 +288,7 @@ class AppState(
             while (true) {
                 kotlinx.coroutines.delay(AUTO_RETRY_MS)
                 if (isFresh || refreshing || syncing) continue
-                runCatching { SkyRepository.fetchLive() }
+                runCatching { SkyRepository.fetchLive(userSources) }
                     .onSuccess { d ->
                         if (d.report.date.isNotEmpty()) {
                             applyLive(d)
@@ -335,6 +346,66 @@ class AppState(
 
     fun dismissAnnouncement(title: String) {
         dismissedAnnouncement = title
+    }
+
+    // ---------- 用户自定义数据源 ----------
+
+    private fun loadUserSources(): List<UserSource> {
+        val raw = localPrefs.getString("user_sources", null) ?: return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val url = o.optString("url")
+                if (url.isBlank()) return@mapNotNull null
+                UserSource(
+                    id = o.optString("id").ifEmpty { url },
+                    name = o.optString("name").ifEmpty { "自定义源" },
+                    url = url,
+                    enabled = o.optBoolean("enabled", true)
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun persistUserSources(list: List<UserSource>) {
+        runCatching {
+            val arr = org.json.JSONArray()
+            list.forEach { u ->
+                arr.put(org.json.JSONObject().put("id", u.id).put("name", u.name).put("url", u.url).put("enabled", u.enabled))
+            }
+            localPrefs.edit().putString("user_sources", arr.toString()).apply()
+        }
+    }
+
+    fun addUserSource(name: String, url: String): Boolean {
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) return false
+        val item = UserSource(
+            id = java.util.UUID.randomUUID().toString(),
+            name = name.trim().ifEmpty { "自定义源" },
+            url = cleanUrl,
+            enabled = true
+        )
+        val next = userSources + item
+        userSources = next
+        persistUserSources(next)
+        refresh(force = true)
+        return true
+    }
+
+    fun removeUserSource(id: String) {
+        val next = userSources.filterNot { it.id == id }
+        userSources = next
+        persistUserSources(next)
+        refresh(force = true)
+    }
+
+    fun toggleUserSource(id: String) {
+        val next = userSources.map { if (it.id == id) it.copy(enabled = !it.enabled) else it }
+        userSources = next
+        persistUserSources(next)
+        refresh(force = true)
     }
 
     enum class PrefKey {

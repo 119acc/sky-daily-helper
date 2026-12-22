@@ -27,9 +27,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,6 +49,7 @@ import androidx.core.content.ContextCompat
 import com.example.sky1111.AppState
 import com.example.sky1111.ui.components.SectionCard
 import com.example.sky1111.ui.components.SectionTitle
+import com.example.sky1111.ui.components.SourceStatusRow
 import com.example.sky1111.ui.components.TopBar
 import com.example.sky1111.ui.components.pressClickable
 import com.example.sky1111.ui.components.rememberReduceMotion
@@ -60,7 +63,6 @@ import com.example.sky1111.ui.theme.ShardRed
 @Composable
 fun NotificationsScreen(state: AppState) {
     val announcements = state.data.announcements.sortedByDescending { it.publishedAt }
-    val sources = state.data.search.sources
     // 公告默认只露最近 5 条，其余手动展开，避免首屏被几十条公告淹没
     val annExpanded = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val showNotices = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
@@ -84,7 +86,16 @@ fun NotificationsScreen(state: AppState) {
         TopBar(
             updateTime = state.data.search.lastAt.take(16).replace('T', ' '),
             refreshing = state.refreshing || state.syncing,
-            onRefresh = { state.refresh() }
+            onRefresh = { state.refresh() },
+            trailing = {
+                IconButton(onClick = { state.showSources = true }) {
+                    Icon(
+                        Icons.Filled.Dns,
+                        contentDescription = "检索源",
+                        tint = CandleOrange
+                    )
+                }
+            }
         )
         androidx.compose.material3.pulltorefresh.PullToRefreshBox(
             isRefreshing = state.refreshing,
@@ -149,6 +160,15 @@ fun NotificationsScreen(state: AppState) {
                     }
                 }
             }
+            if (state.data.search.auditText.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "公告审核：${state.data.search.auditText}",
+                    fontSize = 11.sp,
+                    color = CandleOrange,
+                    lineHeight = 17.sp
+                )
+            }
             Spacer(Modifier.height(20.dp))
 
             // ---- 本机提醒 ----
@@ -192,44 +212,6 @@ fun NotificationsScreen(state: AppState) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 16.sp
                 )
-            }
-            Spacer(Modifier.height(20.dp))
-
-            // ---- 检索状态 ----
-            SectionTitle(text = "检索状态", trailing = "逐源如实显示")
-            Spacer(Modifier.height(10.dp))
-            SectionCard {
-                Text(
-                    state.data.search.lastAt.takeIf { it.isNotBlank() }
-                        ?.let { "上次检索：${it.take(16).replace('T', ' ')}" }
-                        ?: "尚未检索到数据",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(6.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-                if (state.data.search.auditText.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "公告审核：${state.data.search.auditText}",
-                        fontSize = 11.sp,
-                        color = CandleOrange,
-                        lineHeight = 17.sp
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                }
-                if (sources.isEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text("暂无检索记录", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    sources.forEachIndexed { index, s ->
-                        SourceStatusRow(s.name, s.status)
-                        if (index != sources.lastIndex) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                        }
-                    }
-                }
             }
             Spacer(Modifier.height(20.dp))
 
@@ -523,25 +505,3 @@ private fun ToggleRow(label: String, hint: String, checked: Boolean, onChange: (
     }
 }
 
-@Composable
-private fun SourceStatusRow(name: String, status: String) {
-    val ok = !status.startsWith("失败") && !status.startsWith("未取到")
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        Box(
-            Modifier
-                .padding(top = 5.dp)
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(if (ok) CandleOrange else ShardRed)
-        )
-        Spacer(Modifier.width(9.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(name, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
-            Spacer(Modifier.height(2.dp))
-            Text(status, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 16.sp)
-        }
-    }
-}

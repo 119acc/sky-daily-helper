@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.sp
 import com.example.sky1111.RefreshNotice
 import com.example.sky1111.ui.theme.CandleOrange
 import com.example.sky1111.ui.theme.CandleOrangeDim
+import com.example.sky1111.ui.theme.ShardRed
 import kotlinx.coroutines.launch
 
 /** 读取系统「减少动效」设置 */
@@ -696,4 +697,48 @@ fun SourceLine(sourceName: String, fetchedAt: String, sourceUrl: String) {
                 } else Modifier
             )
     )
+}
+
+/** 检索源状态行：圆点（成败）+ 名称 + 类型标签 + 状态描述。通知页与检索源页共用 */
+@Composable
+fun SourceStatusRow(name: String, status: String, kind: String = "") {
+    val ok = !status.startsWith("失败") && !status.startsWith("未取到")
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            Modifier
+                .padding(top = 5.dp)
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(if (ok) CandleOrange else ShardRed)
+        )
+        Spacer(Modifier.width(9.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    name,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                if (kind.isNotBlank()) {
+                    Text(
+                        kind,
+                        fontSize = 9.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .padding(start = 6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(status, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 16.sp)
+        }
+    }
 }

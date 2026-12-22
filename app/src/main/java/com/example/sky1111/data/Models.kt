@@ -89,7 +89,25 @@ data class Announcement(
 )
 
 /** 来源状态 search.sources[] */
-data class SourceStatus(val name: String, val status: String, val url: String)
+data class SourceStatus(
+    val name: String,
+    val status: String,
+    val url: String,
+    /** 源的技术形态标签：第三方接口 / 开源数据 / 网页抓取 / Wiki 接口 / 内部接口 */
+    val kind: String = ""
+)
+
+/**
+ * 用户自己添加的数据源（JSON 订阅）。
+ * 约定格式见 SourcesScreen 说明：{ date?, bigCandleMaps?, seasonCandleMap?, notes? }
+ * 只存本机；用户自己确认有权使用，App 不做内容背书。
+ */
+data class UserSource(
+    val id: String,
+    val name: String,
+    val url: String,
+    val enabled: Boolean = true
+)
 
 /** 检索状态 search */
 data class SearchInfo(
