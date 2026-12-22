@@ -21,8 +21,6 @@ SPIRITS_PAGE = "旅行先祖回归记录"
 TZ = timezone(timedelta(hours=8))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "data", "fallback.json")
-# App 内置的最后一道兜底快照（连镜像都访问不到时用）
-RAW = os.path.join(ROOT, "app", "src", "main", "res", "raw", "season_fallback.json")
 
 
 def http_get(url):
@@ -225,13 +223,11 @@ def main():
         except Exception:
             pass
 
-    for path in (OUT, RAW):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-            f.write("\n")
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    with open(OUT, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
     print("wrote", OUT)
-    print("wrote", RAW)
 
 
 if __name__ == "__main__":
