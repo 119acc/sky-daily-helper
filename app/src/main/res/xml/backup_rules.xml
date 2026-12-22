@@ -1,10 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   云端自动备份规则。
-  本机勾选状态、检索源、提醒开关都存在 SharedPreferences("sky_local")；
-  离线缓存是 filesDir 下的本地数据。这里只备份用户设置，不把缓存/图片带上云备份。
+  本机设置（勾选、检索源、提醒开关）都在 SharedPreferences("sky_local")；
+  离线缓存是 filesDir 下的本地数据，可重建，不带上云备份。
 -->
 <full-backup-content>
     <include domain="sharedpref" path="sky_local.xml" />
-    <exclude domain="sharedpref" path="device.xml" />
 </full-backup-content>

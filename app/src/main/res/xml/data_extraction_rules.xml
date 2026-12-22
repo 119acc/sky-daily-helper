@@ -6,10 +6,8 @@
 <data-extraction-rules>
     <cloud-backup>
         <include domain="sharedpref" path="sky_local.xml" />
-        <exclude domain="sharedpref" path="device.xml" />
     </cloud-backup>
     <device-transfer>
         <include domain="sharedpref" path="sky_local.xml" />
-        <exclude domain="sharedpref" path="device.xml" />
     </device-transfer>
 </data-extraction-rules>
