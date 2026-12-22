@@ -41,6 +41,9 @@ import java.time.format.DateTimeFormatter
  */
 object SkyRepository {
 
+    /** 上一轮增量抓取仍失败、未落库的历史日期（下轮重试），不持久化到缓存 */
+    private var historyMissing: Set<String> = emptySet()
+
     private const val BASE = "https://skydaily.nankki.com"
     private const val SDI_URL = "https://oivio-up.github.io/SkyDailyInfo/data.json"
     /**
@@ -199,11 +202,14 @@ object SkyRepository {
         val windowDates = (1..HISTORY_DAYS).map { today.minusDays(it.toLong()).toString() }
         val windowSet = windowDates.toSet()
         val history = mutableMapOf<String, Report>()
+        // 上一轮抓取失败、未落库的日期：下轮增量仍要重试，不因为当天缺过就永久跳过
+        val priorMissing = historyMissing
         previous?.history?.forEach { (k, v) -> if (k in windowSet) history[k] = v }
         if (sdOk != null) {
-            val missing = windowDates.filter { it !in history }
+            val missing = (windowDates + priorMissing).distinct().filter { it !in history }
             if (missing.isNotEmpty()) {
                 val gate = kotlinx.coroutines.sync.Semaphore(4)
+                val stillMissing = mutableSetOf<String>()
                 coroutineScope {
                     val jobs = missing.map { ds ->
                         async {
@@ -227,8 +233,10 @@ object SkyRepository {
                     }
                     jobs.awaitAll().forEach { pair ->
                         if (pair != null) history[pair.first] = pair.second
+                        else stillMissing.add(pair?.first ?: return@forEach)
                     }
                 }
+                historyMissing = stillMissing
             }
         }
 
@@ -642,9 +650,9 @@ object SkyRepository {
         }
     }
 
-    /** 校验：日期=今天 且 任务=4 条 */
+    /** 校验：日期=今天 且 任务达到下限（≥3 条）。不绑定固定条数，源任务数增减都不误判 */
     private fun isValid(p: DailyPayload, today: LocalDate): Boolean =
-        p.date == today.toString() && p.tasks.size == 4
+        p.date == today.toString() && p.tasks.size >= 3
 
     // ---------- 源①：skydaily ----------
 
@@ -871,7 +879,8 @@ object SkyRepository {
         return if (bestScore >= 1) best else null
     }
 
-    private fun sharedBigrams(a: String, b: String): Int {
+    /** 2 字滑窗重合度（包内可见，供单测覆盖） */
+    internal fun sharedBigrams(a: String, b: String): Int {
         val setA = HashSet<String>()
         for (i in 0 until a.length - 1) setA.add(a.substring(i, i + 2))
         val seen = HashSet<String>()
@@ -1002,6 +1011,7 @@ object SkyRepository {
                 val sm = t.groupValues[1].toInt(); val sd = t.groupValues[2].toInt()
                 val em = t.groupValues[3].toInt(); val ed = t.groupValues[4].toInt()
                 val (start, end) = resolveEventRange(today, sm, sd, em, ed) ?: return@section
+                if (!isValidEventRange(start, end)) return@section
                 val key = "${name}_${start}_${end}"
                 if (!seen.add(key)) return@section
 
@@ -1040,6 +1050,18 @@ object SkyRepository {
      * 优先能包含今天的（跨年活动 12月→1月），否则取起止离今天最近的那组。
      * 否则 1 月读到去年 12 月的活动公告时会被算成今年 12 月，活动卡片直接消失。
      */
+    /** 活动起止合理性校验：非空、起始不晚于结束、都落在允许的年份窗口内，避免正则/年份猜错导致错配 */
+    internal fun isValidEventRange(start: LocalDate, end: LocalDate): Boolean {
+        if (start.isAfter(end)) return false
+        val year = start.year
+        if (year !in 2020..2035) return false
+        val endYear = end.year
+        if (endYear !in 2020..2035) return false
+        // 单次活动跨度不应超过两年
+        if (java.time.temporal.ChronoUnit.DAYS.between(start, end) > 730L) return false
+        return true
+    }
+
     private fun resolveEventRange(today: LocalDate, sm: Int, sd: Int, em: Int, ed: Int): Pair<LocalDate, LocalDate>? {
         var best: Pair<LocalDate, LocalDate>? = null
         var bestScore = Long.MAX_VALUE
@@ -1058,6 +1080,11 @@ object SkyRepository {
         }
         return best
     }
+
+    /** 跨年活动日期解析（包内可见，供单测覆盖）：年份在 今-1 / 今 / 今+1 中选择最贴近今天的一组 */
+    internal fun resolveEventRangePublic(
+        today: LocalDate, sm: Int, sd: Int, em: Int, ed: Int
+    ): Pair<LocalDate, LocalDate>? = resolveEventRange(today, sm, sd, em, ed)
 
     // ---------- 源③：九游光遇专区（大蜡烛 / 季蜡 / 日程提醒，文字） ----------
 
@@ -1525,7 +1552,7 @@ object SkyRepository {
         }
     }
 
-    private fun fetchMirror(): MirrorData {
+    private suspend fun fetchMirror(): MirrorData {
         val text = httpGetAny(listOf(FALLBACK_JS, FALLBACK_FASTLY, FALLBACK_GCORE, FALLBACK_RAW))
         val root = JSONObject(text)
         val updatedAt = root.optString("updated_at")
@@ -1591,34 +1618,58 @@ object SkyRepository {
 
     // ---------- 网络/时间工具 ----------
 
-    /** 依次尝试多个地址（镜像 CDN 在不同网络下可达性不同），全部失败抛出最后一个错误 */
-    private fun httpGetAny(urls: List<String>): String {
+    /** 多个地址并行竞速：谁先返回 2xx 就用谁；其余取消。全部失败抛出最后一个错误。 */
+    private suspend fun httpGetAny(urls: List<String>): String = withContext(Dispatchers.IO) {
         var last: Throwable? = null
-        for (u in urls) {
-            try {
-                return httpGet(u)
-            } catch (t: Throwable) {
-                last = t
+        kotlinx.coroutines.coroutineScope {
+            val winner = java.util.concurrent.atomic.AtomicReference<String?>(null)
+            val jobs = urls.map { u ->
+                async {
+                    runCatching { httpGet(u) }.onSuccess { winner.set(it) }
+                        .onFailure { last = it }
+                }
+            }
+            // 等待第一个成功：成功后取消其余未完成的协程
+            while (winner.get() == null && jobs.any { it.isActive }) {
+                if (jobs.all { it.isCompleted }) break
+                kotlinx.coroutines.delay(20)
+            }
+            winner.get()?.let { result ->
+                jobs.forEach { it.cancel() }
+                return@coroutineScope result
             }
         }
         throw last ?: RuntimeException("无可用地址")
     }
 
     private fun httpGet(url: String, timeoutMs: Int = 8000): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = timeoutMs
-            readTimeout = timeoutMs
-            requestMethod = "GET"
-            setRequestProperty("User-Agent", UA)
-            setRequestProperty("Accept", "application/json")
+        // 单次请求失败（网络抖动 / 超时 / 5xx）退避重试一次，避免偶发抖动直接把该源判空
+        var last: Throwable? = null
+        repeat(2) { attempt ->
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = timeoutMs
+                    readTimeout = timeoutMs
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", UA)
+                    setRequestProperty("Accept", "application/json")
+                }
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                }
+                last = RuntimeException("HTTP $code")
+                // 4xx（请求/鉴权问题）重试无意义，直接跳出
+                if (code in 400..499) return@repeat
+            } catch (t: Throwable) {
+                last = t
+            } finally {
+                conn?.disconnect()
+            }
+            if (attempt == 0) runCatching { Thread.sleep(400L) }
         }
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) throw RuntimeException("HTTP $code")
-            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } finally {
-            conn.disconnect()
-        }
+        throw last ?: RuntimeException("请求失败")
     }
 
     private fun parseIso(date: String): LocalDate =

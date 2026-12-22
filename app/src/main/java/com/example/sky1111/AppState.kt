@@ -157,6 +157,9 @@ class AppState(
         if (cached != null && (cached.report.date.isNotEmpty() || cached.sources().isNotEmpty())) {
             applyCached(cached)
             loaded = true
+            // 开机 / 进程被杀后重启：缓存快照还在，但 AlarmManager 里的闹钟可能已被清空，
+            // 这里按缓存快照兜底重排一次，避免打开 App 之前收不到提醒。
+            runCatching { Reminders.sync(appContext, cached) }
         }
         reload()
     }
@@ -178,7 +181,14 @@ class AppState(
         syncDone(d.report.date)
     }
 
-    /** 已勾选任务的稳定标识：按任务文本存，刷新后任务顺序/来源变化也不会勾错位或丢勾 */
+    /**
+     * 任务文本归一为稳定标识：去掉首尾空白、压缩内部空白、统一全角空格与常见标点差异，
+     * 避免源里多一个空格 / 换行导致同一天已勾的任务匹配不上。
+     */
+    private fun taskKey(name: String): String =
+        name.replace("\u3000", " ").replace(Regex("\\s+"), " ").trim()
+
+    /** 已勾选任务的稳定标识：按归一后的任务文本存，刷新后任务顺序/来源变化也不会勾错位或丢勾 */
     private var doneNames: Set<String> = emptySet()
 
     /** 切到某天速报时，读回那天已勾选的任务；同一天任务列表变化时按文本重新映射下标 */
@@ -194,11 +204,11 @@ class AppState(
         val legacyIdx = doneNames.mapNotNull { it.toIntOrNull() }
         if (legacyIdx.isNotEmpty() && tasks.isNotEmpty() && date.isNotEmpty()) {
             val migrated: Set<String> = doneNames.filter { it.toIntOrNull() == null }.toSet() +
-                legacyIdx.mapNotNull { tasks.getOrNull(it)?.name }
+                legacyIdx.mapNotNull { tasks.getOrNull(it)?.let { t -> taskKey(t.name) } }
             doneNames = migrated
             runCatching { localPrefs.edit().putStringSet("done_$date", migrated).apply() }
         }
-        doneTasks = tasks.mapIndexedNotNull { i, t -> if (t.name in doneNames) i else null }.toSet()
+        doneTasks = tasks.mapIndexedNotNull { i, t -> if (taskKey(t.name) in doneNames) i else null }.toSet()
     }
 
     fun toggleTaskDone(index: Int) {
@@ -206,10 +216,11 @@ class AppState(
         if (date.isEmpty()) return
         val tasks = data.report.tasks
         val name = tasks.getOrNull(index)?.name ?: return
+        val key = taskKey(name)
         syncDone(date)
-        val nextNames = if (name in doneNames) doneNames - name else doneNames + name
+        val nextNames = if (key in doneNames) doneNames - key else doneNames + key
         doneNames = nextNames
-        doneTasks = tasks.mapIndexedNotNull { i, t -> if (t.name in nextNames) i else null }.toSet()
+        doneTasks = tasks.mapIndexedNotNull { i, t -> if (taskKey(t.name) in nextNames) i else null }.toSet()
         runCatching {
             val editor = localPrefs.edit()
             // 只清理更早日期的勾选，不能删掉比当前日期更新的记录（日期回退时会把今天刚勾的抹掉）
@@ -466,8 +477,9 @@ class AppState(
     }
 
     fun addUserSource(name: String, url: String): Boolean {
-        val cleanUrl = url.trim()
-        if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) return false
+        val cleanUrl = normalizeSourceUrl(url) ?: return false
+        // 同址去重：归一后已存在则不再重复添加
+        if (userSources.any { normalizeSourceUrl(it.url) == cleanUrl }) return false
         val item = UserSource(
             id = java.util.UUID.randomUUID().toString(),
             name = name.trim().ifEmpty { "自定义源" },
@@ -479,6 +491,13 @@ class AppState(
         persistUserSources(next)
         refresh(force = true)
         return true
+    }
+
+    /** 订阅地址归一：去首尾空白、去尾部斜杠；非法（非 http/https）返回 null */
+    private fun normalizeSourceUrl(raw: String): String? {
+        val u = raw.trim().trimEnd('/')
+        if (!u.startsWith("http://") && !u.startsWith("https://")) return null
+        return u
     }
 
     fun removeUserSource(id: String) {

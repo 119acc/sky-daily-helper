@@ -75,17 +75,50 @@ object UpdateChecker {
         }
     }
 
-    /** 比较 "1.10.2" 这类版本号，返回 1 表示 a 更新，-1 表示 b 更新，0 相等 */
+    /**
+     * 比较语义化版本，返回 1 表示 a 更新，-1 表示 b 更新，0 相等。
+     * 数字段逐位比较；预发布后缀（-beta / -rc / -alpha）按 SemVer 规则低于正式版。
+     */
     private fun compare(a: String, b: String): Int {
-        fun parts(s: String) = s.split('.', '-', '+').mapNotNull { it.toIntOrNull() }
-        val pa = parts(a)
-        val pb = parts(b)
-        val n = maxOf(pa.size, pb.size)
+        data class V(val core: List<Int>, val pre: List<String>)
+        fun parse(s: String): V {
+            val cleaned = s.trim().removePrefix("v")
+            val (corePart, prePart) = if (cleaned.contains('-')) {
+                cleaned.substringBefore('-') to cleaned.substringAfter('-')
+            } else cleaned to ""
+            val core = corePart.split('.').mapNotNull { it.toIntOrNull() }
+            val pre = prePart.split('.').filter { it.isNotEmpty() }
+            return V(core, pre)
+        }
+        val va = parse(a)
+        val vb = parse(b)
+        val n = maxOf(va.core.size, vb.core.size)
         for (i in 0 until n) {
-            val x = pa.getOrNull(i) ?: 0
-            val y = pb.getOrNull(i) ?: 0
+            val x = va.core.getOrNull(i) ?: 0
+            val y = vb.core.getOrNull(i) ?: 0
             if (x != y) return if (x > y) 1 else -1
+        }
+        // 核心版本相同：有预发布后缀的低于正式版；同为预发布再逐段比较
+        if (va.pre.isEmpty() && vb.pre.isEmpty()) return 0
+        if (va.pre.isEmpty()) return 1
+        if (vb.pre.isEmpty()) return -1
+        val m = maxOf(va.pre.size, vb.pre.size)
+        for (i in 0 until m) {
+            val x = va.pre.getOrNull(i) ?: ""
+            val y = vb.pre.getOrNull(i) ?: ""
+            val xi = x.toIntOrNull()
+            val yi = y.toIntOrNull()
+            val cmp = when {
+                xi != null && yi != null -> xi.compareTo(yi)
+                xi != null -> -1 // 数字段优先级低于字母段
+                yi != null -> 1
+                else -> x.compareTo(y)
+            }
+            if (cmp != 0) return if (cmp > 0) 1 else -1
         }
         return 0
     }
+
+    /** 版本比较（包内可见，供单测覆盖）：1=a 更新，-1=b 更新，0 相等 */
+    internal fun comparePublic(a: String, b: String): Int = compare(a, b)
 }

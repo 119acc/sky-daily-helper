@@ -183,3 +183,23 @@ class ReminderReceiver : BroadcastReceiver() {
         runCatching { nm.notify(id, notification) }
     }
 }
+
+/**
+ * 开机 / 应用升级后重排提醒。
+ * AlarmManager 里排的闹钟在设备重启、App 被系统卸载重装或进程被杀后不会保留，
+ * 这里收到 BOOT_COMPLETED / PACKAGE_REPLACED 后读本地缓存，按缓存里的快照重排一次。
+ */
+class BootReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED,
+            "android.intent.action.PACKAGE_REPLACED" -> Unit
+            else -> return
+        }
+        val app = context.applicationContext
+        runCatching {
+            val cached = com.example.sky1111.data.LocalCache.load(app) ?: return
+            Reminders.sync(app, cached)
+        }
+    }
+}

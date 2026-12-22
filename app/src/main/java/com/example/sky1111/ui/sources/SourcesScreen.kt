@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
@@ -208,6 +210,74 @@ fun SourcesScreen(state: AppState, onBack: () -> Unit) {
 }
 
 @Composable
+private fun AddSourceSheet(onCancel: () -> Unit, onSave: (String, String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    // 与 AppState 同一套归一规则：去首尾空白、去尾部斜杠、http/https 校验
+    fun normalize(raw: String): String? {
+        val u = raw.trim().trimEnd('/')
+        return if (u.startsWith("http://") || u.startsWith("https://")) u else null
+    }
+
+    Text(
+        "添加数据源",
+        fontSize = 18.sp,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurface
+    )
+    Spacer(Modifier.height(12.dp))
+    OutlinedTextField(
+        value = name,
+        onValueChange = { name = it.take(24) },
+        label = { Text("名称（可选）") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(Modifier.height(10.dp))
+    OutlinedTextField(
+        value = url,
+        onValueChange = { url = it.trim(); error = null },
+        label = { Text("数据地址（http/https）") },
+        placeholder = { Text("https://example.com/sky.json") },
+        singleLine = true,
+        isError = error != null,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        supportingText = { if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error) },
+        modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(Modifier.height(14.dp))
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { onCancel() }
+                .padding(horizontal = 16.dp, vertical = 9.dp)
+        ) {
+            Text("取消", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(CandleOrange)
+                .clickable {
+                    val u = normalize(url)
+                    when {
+                        u == null -> error = "只支持 http/https 地址"
+                        else -> onSave(name, u)
+                    }
+                }
+                .padding(horizontal = 18.dp, vertical = 9.dp)
+        ) {
+            Text("保存并刷新", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
 private fun UserSourceRow(
     source: UserSource,
     status: String,
@@ -242,7 +312,9 @@ private fun UserSourceRow(
                 source.url,
                 fontSize = 10.5.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 15.sp
+                lineHeight = 15.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
             if (status.isNotBlank() && source.enabled) {
                 Spacer(Modifier.height(2.dp))
@@ -264,67 +336,4 @@ private fun UserSourceRow(
             )
         }
     }
-}
-
-@Composable
-private fun AddSourceSheet(onCancel: () -> Unit, onSave: (String, String) -> Unit) {
-    var name by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    Text(
-        "添加数据源",
-        fontSize = 18.sp,
-        fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.onSurface
-    )
-    Spacer(Modifier.height(12.dp))
-    OutlinedTextField(
-        value = name,
-        onValueChange = { name = it.take(24) },
-        label = { Text("名称（可选）") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth()
-    )
-    Spacer(Modifier.height(10.dp))
-    OutlinedTextField(
-        value = url,
-        onValueChange = { url = it.trim(); error = null },
-        label = { Text("数据地址（http/https）") },
-        placeholder = { Text("https://example.com/sky.json") },
-        singleLine = true,
-        isError = error != null,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-        supportingText = { if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error) },
-        modifier = Modifier.fillMaxWidth()
-    )
-    Spacer(Modifier.height(14.dp))
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .clickable { onCancel() }
-                .padding(horizontal = 16.dp, vertical = 9.dp)
-        ) {
-            Text("取消", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.width(6.dp))
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .background(CandleOrange)
-                .clickable {
-                    val u = url.trim()
-                    when {
-                        u.isEmpty() -> error = "请填写数据地址"
-                        !u.startsWith("http://") && !u.startsWith("https://") -> error = "只支持 http/https 地址"
-                        else -> onSave(name, u)
-                    }
-                }
-                .padding(horizontal = 18.dp, vertical = 9.dp)
-        ) {
-            Text("保存并刷新", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
-        }
-    }
-    Spacer(Modifier.height(8.dp))
 }

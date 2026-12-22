@@ -29,8 +29,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -92,7 +92,10 @@ fun EventsScreen(state: AppState) {
     fun parse(s: String) = runCatching { LocalDate.parse(s) }.getOrDefault(LocalDate.MAX)
     val ongoing = items.filter { !parse(it.startAt).isAfter(today) && !parse(it.endAt).isBefore(today) }
     val upcoming = items.filter { parse(it.startAt).isAfter(today) }.sortedBy { it.startAt }
-    val ended = items.filter { parse(it.endAt).isBefore(today) }.sortedByDescending { it.endAt }
+    // 已结束：只保留 30 天内的，更早的历史活动不再占用活动页
+    val endedCutoff = today.minusDays(30)
+    val ended = items.filter { parse(it.endAt).isBefore(today) && !parse(it.endAt).isBefore(endedCutoff) }
+        .sortedByDescending { it.endAt }
     var endedExpanded by remember { mutableStateOf(false) }
     var spiritHistoryExpanded by remember { mutableStateOf(false) }
 
@@ -672,7 +675,7 @@ private fun EventCard(item: ScheduleItem, today: LocalDate, state: AppState) {
                 Spacer(Modifier.width(4.dp))
             }
             Icon(
-                Icons.Filled.KeyboardArrowRight,
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp)
@@ -681,7 +684,7 @@ private fun EventCard(item: ScheduleItem, today: LocalDate, state: AppState) {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("${shortDay(item.startAt)} — ${shortDay(item.endAt)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (started && remaining >= 0 && startDate != null && endDate != null) {
+            if (startDate != null && endDate != null) {
                 val totalDays = ChronoUnit.DAYS.between(startDate, endDate).toInt()
                 if (totalDays > 0) {
                     val elapsed = ChronoUnit.DAYS.between(startDate, today).toInt().coerceIn(0, totalDays)
@@ -690,7 +693,7 @@ private fun EventCard(item: ScheduleItem, today: LocalDate, state: AppState) {
                 }
             }
         }
-        if (started && remaining >= 0 && startDate != null && endDate != null) {
+        if (startDate != null && endDate != null) {
             val totalDays = ChronoUnit.DAYS.between(startDate, endDate).toInt()
             if (totalDays > 0) {
                 val elapsed = ChronoUnit.DAYS.between(startDate, today).toInt().coerceIn(0, totalDays)

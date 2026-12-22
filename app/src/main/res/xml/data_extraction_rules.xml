@@ -1,19 +1,15 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  设备迁移（换机 / 快传）规则：只带走用户本机设置（勾选、检索源、提醒开关）。
+  filesDir 下的离线缓存与图片属于可重建的本地数据，不迁移。
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <include domain="sharedpref" path="sky_local.xml" />
+        <exclude domain="sharedpref" path="device.xml" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <include domain="sharedpref" path="sky_local.xml" />
+        <exclude domain="sharedpref" path="device.xml" />
     </device-transfer>
-    -->
 </data-extraction-rules>

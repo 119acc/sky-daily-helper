@@ -8,7 +8,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,9 +29,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -198,9 +198,9 @@ fun CalendarScreen(state: AppState) {
                             suppressClick = true
                         },
                         onSwipeEnd = {
-                            // 翻月后约 400ms 抑制点击，防误触
+                            // 翻月后 250ms 抑制点击，防翻月手势收尾误触当天格
                             swipeScope.launch {
-                                delay(400)
+                                delay(250)
                                 suppressClick = false
                             }
                         }
@@ -331,9 +331,9 @@ private fun MonthHeader(month: YearMonth, onPrev: () -> Unit, onNext: () -> Unit
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
             )
         }
-        CircleIconButton(Icons.Filled.KeyboardArrowLeft, "上个月", onPrev)
+        CircleIconButton(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "上个月", onPrev)
         Spacer(Modifier.width(6.dp))
-        CircleIconButton(Icons.Filled.KeyboardArrowRight, "下个月", onNext)
+        CircleIconButton(Icons.AutoMirrored.Filled.KeyboardArrowRight, "下个月", onNext)
         Spacer(Modifier.width(8.dp))
         Box(
             modifier = Modifier
@@ -400,17 +400,17 @@ private fun MonthGrid(
         .fillMaxWidth()
         .pointerInput(month) {
             var totalX = 0f
-            var totalY = 0f
-            detectDragGestures(
-                onDragStart = { totalX = 0f; totalY = 0f },
-                onDrag = { change, dragAmount ->
-                    totalX += dragAmount.x
-                    totalY += abs(dragAmount.y)
+            // 只识别横向手势：detectHorizontalDragGestures 在纵向滑动时不会进入拖拽，
+            // 从根上消除与外层 verticalScroll 的竞争，不再需要纵向位移比例判定。
+            detectHorizontalDragGestures(
+                onDragStart = { totalX = 0f },
+                onHorizontalDrag = { change, dragAmount ->
+                    totalX += dragAmount
                     change.consume()
                 },
                 onDragEnd = {
-                    // 防误触：横向位移 ≥110px 且横向 ≥ 纵向 2.5 倍才翻月
-                    if (abs(totalX) >= 110f && abs(totalX) >= totalY * 2.5f) {
+                    // 横向位移 ≥110px 才翻月，避免轻点误触
+                    if (abs(totalX) >= 110f) {
                         onMonthSwipe(if (totalX < 0) 1 else -1)
                     }
                     onSwipeEnd()
@@ -747,7 +747,7 @@ private fun DayDetailCard(digest: DayDigest, today: LocalDate, season: SeasonInf
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("任务 · 季蜡大蜡 · 提醒 去今日页看", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = CandleOrange)
-                    Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null, tint = CandleOrange, modifier = Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = CandleOrange, modifier = Modifier.size(16.dp))
                 }
             }
         }

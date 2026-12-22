@@ -8,6 +8,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BrokenImage
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -17,6 +21,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -75,7 +80,18 @@ fun RemoteImage(
             modifier = (if (autoHeight) modifier.aspectRatio(16f / 9f) else modifier)
                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
         )
-        RemoteImageState.Failed -> Unit
+        RemoteImageState.Failed -> Box(
+            modifier = (if (autoHeight) modifier.aspectRatio(16f / 9f) else modifier)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+            contentAlignment = androidx.compose.ui.Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.BrokenImage,
+                contentDescription = "图片加载失败",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.size(28.dp)
+            )
+        }
     }
 }
 
@@ -203,7 +219,11 @@ private fun httpDownloadImage(url: String): ByteArray? {
     }
 }
 
-/** 按目标宽度降采样（长图同时限制最长边 3600px，防超长攻略图解码溢出），RGB_565 省一半内存 */
+/**
+ * 按目标宽度降采样。除最长边 3600px 外，再给解码后位图设一个面积上限：
+ * 超长攻略图（窄而高）即使 sample 仍很小，也按面积上限再压一档，避免解码后位图撑爆内存。
+ * RGB_565 省一半内存。
+ */
 private fun decodeRemoteBytes(bytes: ByteArray, targetWidthPx: Int): ImageBitmap? {
     if (bytes.isEmpty()) return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -213,9 +233,13 @@ private fun decodeRemoteBytes(bytes: ByteArray, targetWidthPx: Int): ImageBitmap
     if (w <= 0 || h <= 0) return null
     var sample = 1
     while (w / (sample * 2) >= targetWidthPx || maxOf(w, h) / (sample * 2) >= 3600) sample *= 2
+    // 面积上限：约 1600×1600（像素），超长图再降一档
+    val areaLimit = 1600 * 1600
+    while (w.toLong() * h.toLong() / (sample * sample) > areaLimit) sample *= 2
     val opts = BitmapFactory.Options().apply {
         inSampleSize = sample
         inPreferredConfig = Bitmap.Config.RGB_565
     }
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+    return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap() }
+        .getOrNull()
 }

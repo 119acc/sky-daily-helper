@@ -27,8 +27,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -115,8 +115,8 @@ fun NotificationsScreen(state: AppState) {
                 text = "官方公告",
                 trailing = when {
                     announcements.isEmpty() -> "暂无"
-                    unreadCount > 0 -> "${announcements.size} 条 · 全部已读"
-                    else -> "${announcements.size} 条 · 按发布时间倒序"
+                    unreadCount > 0 -> "${announcements.size} 条 · $unreadCount 条未读"
+                    else -> "${announcements.size} 条 · 全部已读"
                 },
                 onTrailingClick = if (unreadCount > 0) ({ state.markAllAnnouncementsRead() }) else null
             )
@@ -206,12 +206,23 @@ fun NotificationsScreen(state: AppState) {
                     state.togglePref(AppState.PrefKey.TRAVELING_END)
                 }
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    "提醒由手机本地闹钟触发，不联网、不登录；每次打开 App 或有新数据会自动重排今天剩余的提醒。",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    lineHeight = 16.sp
-                )
+                val notifDenied = Build.VERSION.SDK_INT >= 33 &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                if (notifDenied) {
+                    Text(
+                        "通知权限未开启：提醒不会到达系统通知。可在系统设置 → 应用 → 光遇小助手 → 通知中允许。",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.error,
+                        lineHeight = 16.sp
+                    )
+                } else {
+                    Text(
+                        "提醒由手机本地闹钟触发，不联网、不登录；每次打开 App 或有新数据会自动重排今天剩余的提醒。",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 16.sp
+                    )
+                }
             }
             Spacer(Modifier.height(20.dp))
 
@@ -259,7 +270,7 @@ fun NotificationsScreen(state: AppState) {
                         )
                     } else {
                         Icon(
-                            Icons.Filled.KeyboardArrowRight,
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
@@ -342,7 +353,7 @@ fun NotificationsScreen(state: AppState) {
                         )
                     }
                     Icon(
-                        Icons.Filled.KeyboardArrowRight,
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
@@ -445,7 +456,7 @@ private fun AnnouncementCard(
                 }
             }
             Icon(
-                Icons.Filled.KeyboardArrowRight,
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp).size(18.dp)

@@ -47,7 +47,7 @@ fun AppRoot() {
     val reduce = rememberReduceMotion()
 
     // 回到前台时检查：跨天或距上次检索太久 → 自动静默重查（App 后台过夜后切回来不再是昨天数据）
-    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) state.onForeground()
@@ -231,7 +231,8 @@ private fun friendlyDateTime(iso: String): String = runCatching {
 
 @Composable
 private fun SheetTitle(text: String) = Text(
-    text, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, lineHeight = 27.sp
+    text, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, lineHeight = 27.sp,
+    maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
 )
 
 @Composable
@@ -243,7 +244,8 @@ private fun SheetMeta(text: String) = Text(
 @Composable
 private fun SheetBody(text: String) = Text(
     text, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface,
-    lineHeight = 24.sp, modifier = Modifier.padding(top = 14.dp)
+    lineHeight = 24.sp, modifier = Modifier.padding(top = 14.dp),
+    maxLines = 40, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
 )
 
 @Composable
