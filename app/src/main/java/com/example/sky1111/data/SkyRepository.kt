@@ -45,6 +45,14 @@ object SkyRepository {
      * history/daily/{date}.json 与线上 /v1/daily 同结构，线上 API 抓不到时用作备用通道。
      */
     private const val SKYDAILY_MIRROR = "https://raw.githubusercontent.com/GuNanOvO/skydaily/data/history/daily"
+    private const val SKYDAILY_MIRROR_JS = "https://cdn.jsdelivr.net/gh/GuNanOvO/skydaily@data/history/daily"
+    /**
+     * 本仓库的兜底镜像（data/fallback.json，由 tools/sync_season.py 从 BWIKI 同步）：
+     * 部分手机网络直连 wiki.biligame.com 会超时/被限流，这里作为季节与复刻排期的第二通道。
+     */
+    private const val FALLBACK_JS = "https://cdn.jsdelivr.net/gh/119acc/sky-daily-helper@master/data/fallback.json"
+    private const val FALLBACK_FASTLY = "https://fastly.jsdelivr.net/gh/119acc/sky-daily-helper@master/data/fallback.json"
+    private const val FALLBACK_RAW = "https://raw.githubusercontent.com/119acc/sky-daily-helper/master/data/fallback.json"
     /** 九游光遇专区（每日文章内嵌 JSON：大蜡烛/季蜡/日程提醒） */
     private const val NINE_URL = "https://a.9game.cn/skygy/"
     /** BWIKI 旅行先祖回归记录（复刻排期） */
@@ -105,6 +113,7 @@ object SkyRepository {
         var bwikiRes: Result<List<TravelingSpirit>> = Result.failure(RuntimeException("未请求"))
         var hintRes: Result<TravelingSpirit?> = Result.success(null)
         var seasonRes: Result<SeasonInfo> = Result.failure(RuntimeException("未请求"))
+        var mirrorRes: Result<MirrorData> = Result.failure(RuntimeException("未请求"))
         var userResults: List<Pair<UserSource, Result<UserFeed>>> = emptyList()
         coroutineScope {
             val sdD = async { runCatching { fetchSkydaily(today) } }
@@ -114,6 +123,7 @@ object SkyRepository {
             val bwikiD = async { runCatching { fetchBwikiSpirits(today) } }
             val hintD = async { runCatching { fetchOfficialSpiritHint(today) } }
             val seasonD = async { runCatching { fetchBwikiSeason(today) } }
+            val mirrorD = async { runCatching { fetchMirror() } }
             val userD = userSources.filter { it.enabled }.map { src ->
                 async { src to runCatching { fetchUserFeed(src, today) } }
             }
@@ -124,6 +134,7 @@ object SkyRepository {
             bwikiRes = bwikiD.await()
             hintRes = hintD.await()
             seasonRes = seasonD.await()
+            mirrorRes = mirrorD.await()
             userResults = userD.awaitAll()
         }
 
@@ -131,15 +142,20 @@ object SkyRepository {
         val sdiOk = sdi.getOrNull()
         val notices = noticeRes.getOrDefault(emptyList())
         val nineOk = nineRes.getOrNull()
+        val mirrorOk = mirrorRes.getOrNull()
+        val mirrorSeason = mirrorOk?.season
+        val mirrorTraveling = mirrorOk?.traveling.orEmpty()
+        // 季节：BWIKI 直连为主，镜像补全；BWIKI 完全失败时用镜像
+        val season = mergeSeason(seasonRes.getOrNull(), mirrorSeason)
         // 用户自定义源（JSON 订阅）：只认「提供的字段」，用户给了就覆盖内置结果
         val userFeeds = userResults.mapNotNull { (_, r) -> r.getOrNull() }
         val userBig = userFeeds.firstOrNull { it.bigCandleMaps.isNotEmpty() }?.bigCandleMaps
         val userSeason = userFeeds.firstOrNull { it.seasonCandleMap.isNotBlank() }?.seasonCandleMap?.takeIf { it.isNotBlank() }
         val userNotes = userFeeds.flatMap { it.notes }.distinct()
 
-        // 复刻排期：只用 BWIKI 公开条目（已移除来源不明的第三方「轻量接口」，避免不可追溯的数据源）；
-        // 再并上官方动态的「已预告未公布」窗口
-        val spiritsFromList = bwikiRes.getOrElse { emptyList() }
+        // 复刻排期：优先 BWIKI 公开条目（已移除来源不明的第三方「轻量接口」，避免不可追溯的数据源）；
+        // BWIKI 抓不到时用 GitHub 镜像的同源快照，再并上官方动态的「已预告未公布」窗口
+        val spiritsFromList = bwikiRes.getOrElse { mirrorTraveling }
         val hint = hintRes.getOrNull()
         val traveling = buildList {
             addAll(spiritsFromList)
@@ -189,7 +205,9 @@ object SkyRepository {
                             gate.withPermit {
                                 runCatching {
                                     val r = runCatching { JSONObject(httpGet("$BASE/v1/daily/$ds")) }
-                                        .recoverCatching { JSONObject(httpGet("$SKYDAILY_MIRROR/$ds.json")) }
+                                        .recoverCatching {
+                                            JSONObject(httpGetAny(listOf("$SKYDAILY_MIRROR/$ds.json", "$SKYDAILY_MIRROR_JS/$ds.json")))
+                                        }
                                         .getOrThrow()
                                     // 以请求的日期为准建键：即使源返回的 date 字段异常，也不会把这一天丢掉
                                     val dateStr = r.optString("date").ifEmpty { ds }
@@ -276,7 +294,11 @@ object SkyRepository {
                             val last = list.lastOrNull { it.startAt <= now }
                             "共 ${list.size} 期 · 最近 ${last?.ancestor ?: "—"} ${last?.startAt?.take(10) ?: ""}"
                         },
-                        { "失败：${it.message?.take(40) ?: "未知原因"}" }
+                        {
+                            val err = it.message?.take(36) ?: "未知原因"
+                            if (mirrorTraveling.isNotEmpty()) "直连失败（$err）· 已用镜像兜底 ${mirrorTraveling.size} 期"
+                            else "失败：$err"
+                        }
                     ),
                     "https://wiki.biligame.com/sky/旅行先祖回归记录",
                     "Wiki 接口"
@@ -290,10 +312,32 @@ object SkyRepository {
                             val st = s.statusText(today)
                             "${s.name} · ${s.rangeText()} · $st · ${s.ancestorCount} 先祖 / ${s.taskCount} 个季节任务"
                         },
-                        { "失败：${it.message?.take(40) ?: "未知原因"}" }
+                        {
+                            val err = it.message?.take(36) ?: "未知原因"
+                            if (mirrorSeason != null) "直连失败（$err）· 已用镜像兜底：${mirrorSeason.name}"
+                            else "失败：$err"
+                        }
                     ),
                     BWIKI_SEASON_PAGE_BASE + (seasonRes.getOrNull()?.name ?: "奇妙之旅"),
                     "Wiki 接口"
+                )
+            )
+            add(
+                SourceStatus(
+                    "GitHub 兜底镜像（季节/复刻）",
+                    mirrorRes.fold(
+                        { m ->
+                            val parts = buildList {
+                                if (m.season != null) add("季节 ${m.season.name}")
+                                if (m.traveling.isNotEmpty()) add("复刻 ${m.traveling.size} 期")
+                            }.ifEmpty { listOf("已取到（内容为空）") }
+                            "已取到 ${parts.joinToString(" · ")}" +
+                                if (m.updatedAt.isNotBlank()) " · 同步于 ${m.updatedAt.take(16).replace('T', ' ')}" else ""
+                        },
+                        { "未取到：${it.message?.take(40) ?: "未知原因"}" }
+                    ),
+                    "https://github.com/119acc/sky-daily-helper/blob/master/data/fallback.json",
+                    "开源镜像"
                 )
             )
             add(
@@ -373,13 +417,13 @@ object SkyRepository {
             ),
             prefs = Prefs(),
             traveling = traveling,
-            season = seasonRes.getOrNull()
+            season = season
         )
         mergeWithPrevious(
             fresh = fresh,
             prev = previous,
             today = today,
-            travelingSourceFailed = bwikiRes.isFailure,
+            travelingSourceFailed = bwikiRes.isFailure && mirrorTraveling.isEmpty(),
             noticeSourceFailed = noticeRes.isFailure
         )
     }
@@ -538,7 +582,7 @@ object SkyRepository {
         val root = runCatching { JSONObject(httpGet("$BASE/v1/daily")) }
             .recoverCatching {
                 fromMirror = true
-                JSONObject(httpGet("$SKYDAILY_MIRROR/${today}.json"))
+                JSONObject(httpGetAny(listOf("$SKYDAILY_MIRROR/${today}.json", "$SKYDAILY_MIRROR_JS/${today}.json")))
             }
             .getOrThrow()
         val date = root.optString("date")
@@ -1078,7 +1122,7 @@ object SkyRepository {
     // ---------- 复刻先祖：BWIKI 排期 + 官方动态预告 ----------
 
     private fun fetchBwikiSpirits(today: LocalDate): List<TravelingSpirit> {
-        val root = JSONObject(httpGet(BWIKI_URL))
+        val root = JSONObject(httpGet(BWIKI_URL, 12000))
         val text = root.optJSONObject("parse")?.optJSONObject("wikitext")?.optString("*") ?: ""
         if (text.isBlank()) throw RuntimeException("BWIKI 返回为空")
         val cut = today.minusDays(120).toString()
@@ -1225,7 +1269,7 @@ object SkyRepository {
     }
 
     private fun fetchBwikiSeason(today: LocalDate): SeasonInfo {
-        val listText = parseWikiText(httpGet(BWIKI_SEASON_LIST_URL))
+        val listText = parseWikiText(httpGet(BWIKI_SEASON_LIST_URL, 12000))
         val rows = parseSeasonTable(listText)
         if (rows.isEmpty()) throw RuntimeException("未解析到季节列表")
         // 优先正在进行的；休季期取最近一个即将开启的，再退到最近结束的
@@ -1238,7 +1282,7 @@ object SkyRepository {
         val pageText = runCatching {
             val url = "https://wiki.biligame.com/sky/api.php?action=parse&page=" +
                 java.net.URLEncoder.encode(row.name, "UTF-8") + "&prop=wikitext&format=json&redirects=1"
-            parseWikiText(httpGet(url))
+            parseWikiText(httpGet(url, 12000))
         }.getOrDefault("")
 
         val top = SEASON_TOP_REGEX.find(pageText)?.let { wikiFields(it.groupValues[1]) }.orEmpty()
@@ -1270,12 +1314,99 @@ object SkyRepository {
         return text
     }
 
+    // ---------- 兜底镜像（GitHub 上的季节 + 复刻排期快照） ----------
+
+    private data class MirrorData(
+        val updatedAt: String,
+        val season: SeasonInfo?,
+        val traveling: List<TravelingSpirit>
+    )
+
+    private fun JSONArray?.toStrList(): List<String> {
+        if (this == null) return emptyList()
+        return (0 until length()).mapNotNull { i ->
+            optString(i).trim().takeIf { it.isNotEmpty() }
+        }
+    }
+
+    private fun fetchMirror(): MirrorData {
+        val text = httpGetAny(listOf(FALLBACK_JS, FALLBACK_FASTLY, FALLBACK_RAW))
+        val root = JSONObject(text)
+        val season = root.optJSONObject("season")?.let { o ->
+            val name = o.optString("name").trim()
+            if (name.isEmpty()) null else SeasonInfo(
+                name = name,
+                slogan = o.optString("slogan"),
+                startDate = o.optString("startDate"),
+                endDate = o.optString("endDate"),
+                ancestorCount = o.optInt("ancestorCount", 0),
+                taskCount = o.optInt("taskCount", 0),
+                prevSeason = o.optString("prevSeason"),
+                mapName = o.optString("mapName"),
+                ancestors = o.optJSONArray("ancestors")?.let { arr ->
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val a = arr.optJSONObject(i) ?: continue
+                            val n = a.optString("name").trim()
+                            if (n.isEmpty()) continue
+                            add(
+                                SeasonAncestor(
+                                    name = n,
+                                    map = a.optString("map"),
+                                    items = a.optJSONArray("items").toStrList(),
+                                    passItems = a.optJSONArray("passItems").toStrList()
+                                )
+                            )
+                        }
+                    }
+                } ?: emptyList(),
+                source = o.optString("source").ifBlank { "GitHub 兜底镜像" }
+            )
+        }
+        val traveling = root.optJSONArray("traveling")?.let { arr ->
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val startAt = o.optString("startAt")
+                    val endAt = o.optString("endAt")
+                    if (startAt.isBlank() || endAt.isBlank()) continue
+                    add(
+                        TravelingSpirit(
+                            ancestor = o.optString("ancestor"),
+                            season = o.optString("season"),
+                            map = o.optString("map"),
+                            items = o.optJSONArray("items").toStrList(),
+                            startAt = startAt,
+                            endAt = endAt,
+                            source = o.optString("source").ifBlank { "GitHub 兜底镜像" }
+                        )
+                    )
+                }
+            }
+        } ?: emptyList()
+        if (season == null && traveling.isEmpty()) throw RuntimeException("镜像内容为空")
+        return MirrorData(root.optString("updated_at"), season, traveling)
+    }
+
     // ---------- 网络/时间工具 ----------
 
-    private fun httpGet(url: String): String {
+    /** 依次尝试多个地址（镜像 CDN 在不同网络下可达性不同），全部失败抛出最后一个错误 */
+    private fun httpGetAny(urls: List<String>): String {
+        var last: Throwable? = null
+        for (u in urls) {
+            try {
+                return httpGet(u)
+            } catch (t: Throwable) {
+                last = t
+            }
+        }
+        throw last ?: RuntimeException("无可用地址")
+    }
+
+    private fun httpGet(url: String, timeoutMs: Int = 8000): String {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 8000
-            readTimeout = 8000
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
             requestMethod = "GET"
             setRequestProperty("User-Agent", UA)
             setRequestProperty("Accept", "application/json")
