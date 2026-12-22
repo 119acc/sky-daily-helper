@@ -30,6 +30,9 @@ android {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
             }
+            // 用本机 debug keystore 给 Release 签名：可安装、可覆盖升级，密钥用户本机已有不会丢。
+            // 若日后要正式分发，替换为独立 release keystore 并保持同一把 key 即可无缝升级。
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {
