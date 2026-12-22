@@ -149,6 +149,18 @@ private fun androidx.compose.foundation.layout.ColumnScope.SheetContent(state: A
             } else {
                 SheetBody("这个任务没有更多文字说明：进入${task.map}，按任务描述完成即可，每日 06:00 刷新。")
             }
+            task.guideImages.forEach { u ->
+                RemoteImage(
+                    url = u,
+                    contentDescription = "任务攻略图",
+                    targetWidthPx = 1080,
+                    modifier = Modifier
+                        .padding(top = 10.dp)
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+            }
             SheetSource(state.data.report.sourceName)
         }
         is AppState.Detail.Announcement -> {

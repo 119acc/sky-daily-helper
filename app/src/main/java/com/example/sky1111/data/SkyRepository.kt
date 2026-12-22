@@ -501,9 +501,12 @@ object SkyRepository {
             f.tasks.isEmpty() -> p.tasks
             p.tasks.size > f.tasks.size -> p.tasks
             else -> f.tasks.map { t ->
-                // 只在任务文本一致时补攻略文字，避免用别的任务的攻略硬填
-                val old = p.tasks.firstOrNull { it.name == t.name }
-                if (t.how.isBlank() && old != null && old.how.isNotBlank()) t.copy(how = old.how) else t
+                // 只在任务文本一致时补攻略文字/攻略图，避免用别的任务的攻略硬填
+                val old = p.tasks.firstOrNull { it.name == t.name } ?: return@map t
+                var nt = t
+                if (nt.how.isBlank() && old.how.isNotBlank()) nt = nt.copy(how = old.how)
+                if (nt.guideImages.isEmpty() && old.guideImages.isNotEmpty()) nt = nt.copy(guideImages = old.guideImages)
+                nt
             }
         }
         val shardType =
@@ -616,9 +619,26 @@ object SkyRepository {
             taskCount = if (f.taskCount == 0) p.taskCount else f.taskCount,
             prevSeason = f.prevSeason.ifBlank { p.prevSeason },
             mapName = f.mapName.ifBlank { p.mapName },
-            ancestors = if (f.ancestors.size >= p.ancestors.size) f.ancestors else p.ancestors,
+            ancestors = mergeAncestors(f.ancestors, p.ancestors),
             source = f.source.ifBlank { p.source }
         )
+    }
+
+    /** 同季先祖合并：人数多的列表为主；按名字用另一份补空的地图 / 物品 / 立绘 */
+    private fun mergeAncestors(f: List<SeasonAncestor>, p: List<SeasonAncestor>): List<SeasonAncestor> {
+        val big = if (f.size >= p.size) f else p
+        val other = if (f.size >= p.size) p else f
+        if (big.isEmpty() || other.isEmpty()) return big
+        val byName = other.associateBy { it.name }
+        return big.map { a ->
+            val o = byName[a.name] ?: return@map a
+            var n = a
+            if (n.map.isBlank() && o.map.isNotBlank()) n = n.copy(map = o.map)
+            if (n.items.isEmpty() && o.items.isNotEmpty()) n = n.copy(items = o.items)
+            if (n.passItems.isEmpty() && o.passItems.isNotEmpty()) n = n.copy(passItems = o.passItems)
+            if (n.avatarUrl.isBlank() && o.avatarUrl.isNotBlank()) n = n.copy(avatarUrl = o.avatarUrl)
+            n
+        }
     }
 
     /** 校验：日期=今天 且 任务=4 条 */
@@ -665,12 +685,17 @@ object SkyRepository {
             .getOrDefault(LocalDate.now(SHANGHAI))
 
         val detailMap = mutableMapOf<String, String>()
+        val detailImgs = mutableMapOf<String, List<String>>()
         data.optJSONArray("taskDetails")?.let { arr ->
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val kw = o.optString("keyword")
                 val txt = o.optString("text")
-                if (kw.isNotEmpty() && txt.isNotBlank()) detailMap[kw] = txt
+                val imgs = skydailyDetailImages(o)
+                if (kw.isNotEmpty()) {
+                    if (txt.isNotBlank()) detailMap[kw] = txt
+                    if (imgs.isNotEmpty()) detailImgs[kw] = imgs
+                }
             }
         }
         val tasks = mutableListOf<DailyTask>()
@@ -684,7 +709,7 @@ object SkyRepository {
                 val map = CITY_NAMES.firstOrNull { haystack.contains(it) } ?: "任意地图"
                 val how = (detail ?: "")
                     .replace(Regex("\\s+"), " ").trim().take(160)
-                tasks.add(DailyTask(name = text, map = map, how = how))
+                tasks.add(DailyTask(name = text, map = map, how = how, guideImages = detailImgs[kw].orEmpty()))
             }
         }
 
@@ -718,6 +743,23 @@ object SkyRepository {
         )
     }
 
+    /** skydaily taskDetails 里的攻略图：主 images + variants[*].images（不同任务变体各有配图），去重保序 */
+    private fun skydailyDetailImages(o: JSONObject): List<String> {
+        val out = mutableListOf<String>()
+        fun addFrom(parent: JSONObject) {
+            val a = parent.optJSONArray("images") ?: return
+            for (i in 0 until a.length()) {
+                val u = a.optString(i).trim()
+                if (u.startsWith("http")) out.add(u)
+            }
+        }
+        addFrom(o)
+        o.optJSONArray("variants")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { addFrom(it) }
+        }
+        return out.distinct()
+    }
+
     // ---------- 源②：SkyDailyInfo（GitHub Pages 静态 JSON） ----------
 
     private suspend fun fetchSkyDailyInfo(today: LocalDate): DailyPayload = withContext(Dispatchers.IO) {
@@ -726,13 +768,14 @@ object SkyRepository {
         if (date.isBlank()) throw RuntimeException("返回缺少 date 字段")
         val updatedAt = root.optString("updatedAt")
 
-        val details = mutableListOf<Pair<String, String>>()
+        val details = mutableListOf<Triple<String, String, List<String>>>()
         root.optJSONArray("details")?.let { arr ->
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val key = o.optString("keyword") + " " + o.optString("title")
                 val txt = o.optString("text")
-                if (txt.isNotBlank()) details.add(key to txt)
+                val imgs = sdiDetailImages(o)
+                if (txt.isNotBlank() || imgs.isNotEmpty()) details.add(Triple(key, txt, imgs))
             }
         }
 
@@ -742,11 +785,12 @@ object SkyRepository {
                 val o = arr.getJSONObject(i)
                 val text = o.optString("text")
                 val detail = bestDetail(text, details)
-                val haystack = normalizeRealm("$text ${detail ?: ""}")
+                val detailText = detail?.first
+                val haystack = normalizeRealm("$text ${detailText ?: ""}")
                 val map = CITY_NAMES.firstOrNull { haystack.contains(it) } ?: "任意地图"
-                val how = (detail ?: "")
+                val how = (detailText ?: "")
                     .replace(Regex("\\s+"), " ").trim().take(160)
-                tasks.add(DailyTask(name = text, map = map, how = how))
+                tasks.add(DailyTask(name = text, map = map, how = how, guideImages = detail?.second.orEmpty()))
             }
         }
 
@@ -792,15 +836,35 @@ object SkyRepository {
         )
     }
 
-    /** 任务文本 ↔ 攻略最佳匹配（2 字滑窗重合度） */
-    private fun bestDetail(taskText: String, details: List<Pair<String, String>>): String? {
-        var best: String? = null
+    /** SkyDailyInfo details[].images：[{src, source}] —— 优先 source（网易相册原图），没有则用 GitHub Pages 上的 src */
+    private fun sdiDetailImages(o: JSONObject): List<String> {
+        val arr = o.optJSONArray("images") ?: return emptyList()
+        val out = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val im = arr.optJSONObject(i) ?: continue
+            val src = im.optString("source").trim()
+            var u = if (src.startsWith("http")) src else im.optString("src").trim()
+            if (u.isBlank()) continue
+            if (u.startsWith("//")) u = "https:$u"
+            if (u.startsWith("http://")) u = "https://" + u.removePrefix("http://")
+            if (!u.startsWith("https://")) u = "https://oivio-up.github.io/SkyDailyInfo/" + u.trimStart('/')
+            out.add(u)
+        }
+        return out.distinct()
+    }
+
+    /** 任务文本 ↔ 攻略最佳匹配（2 字滑窗重合度）：返回命中的攻略文字与该条目的攻略图 */
+    private fun bestDetail(
+        taskText: String,
+        details: List<Triple<String, String, List<String>>>
+    ): Pair<String, List<String>>? {
+        var best: Pair<String, List<String>>? = null
         var bestScore = 0
-        details.forEach { (key, text) ->
+        details.forEach { (key, text, imgs) ->
             val score = sharedBigrams(taskText, key)
             if (score > bestScore) {
                 bestScore = score
-                best = text
+                best = text to imgs
             }
         }
         return if (bestScore >= 1) best else null
@@ -1374,7 +1438,7 @@ object SkyRepository {
 
         val top = SEASON_TOP_REGEX.find(pageText)?.let { wikiFields(it.groupValues[1]) }.orEmpty()
         val intro = SEASON_INTRO_REGEX.find(pageText)?.let { wikiFields(it.groupValues[1]) }.orEmpty()
-        val ancestors = parseSeasonAncestors(pageText)
+        val ancestors = attachSeasonAvatars(parseSeasonAncestors(pageText), pageText)
         val start = parseWikiDate(intro["开启时间"]) ?: row.start
         val end = parseWikiDate(intro["结束时间"]) ?: row.end
         val mapName = SEASON_MAP_REGEX.find(pageText)?.groupValues?.getOrNull(1)?.trim().orEmpty()
@@ -1399,6 +1463,49 @@ object SkyRepository {
         val text = root.optJSONObject("parse")?.optJSONObject("wikitext")?.optString("*").orEmpty()
         if (text.isBlank()) throw RuntimeException("BWIKI 返回为空")
         return text
+    }
+
+    /**
+     * 季节先祖立绘：季节页里 `[[file:UI-迟疑渔翁.png|link=#迟疑渔翁]]`（文件名 ↔ 页内锚点=先祖名），
+     * 用一次批量 imageinfo 查询把文件名换成 patchwiki 直链；任何失败只留空，不影响季节数据本身。
+     */
+    private fun attachSeasonAvatars(ancestors: List<SeasonAncestor>, pageText: String): List<SeasonAncestor> {
+        if (ancestors.isEmpty() || pageText.isBlank()) return ancestors
+        val fileByName = mutableMapOf<String, String>()
+        Regex("\\[\\[\\s*[Ff][Ii][Ll][Ee]\\s*:\\s*([^\\]|]+?)\\s*\\|\\s*link\\s*=\\s*#([^\\]|]+?)\\s*\\]\\]")
+            .findAll(pageText)
+            .forEach { m ->
+                val file = m.groupValues[1].trim()
+                val anchor = m.groupValues[2].trim()
+                if (file.isNotEmpty() && anchor.isNotEmpty()) fileByName.putIfAbsent(anchor, file)
+            }
+        if (fileByName.isEmpty()) return ancestors
+        val need = ancestors.mapNotNull { a -> fileByName[a.name]?.let { f -> a.name to f } }.toMap()
+        if (need.isEmpty()) return ancestors
+        val urls = runCatching { fetchWikiFileUrls(need.values.toSet()) }.getOrDefault(emptyMap())
+        if (urls.isEmpty()) return ancestors
+        return ancestors.map { a -> need[a.name]?.let { f -> urls[f] }?.let { a.copy(avatarUrl = it) } ?: a }
+    }
+
+    /** MediaWiki imageinfo 批量查询：文件标题 → 直链（返回的标题命名空间是「文件:」，按文件名匹配回去） */
+    private fun fetchWikiFileUrls(files: Set<String>): Map<String, String> {
+        if (files.isEmpty()) return emptyMap()
+        val titles = files.joinToString("|") { "File:$it" }
+        val url = "https://wiki.biligame.com/sky/api.php?action=query&prop=imageinfo&iiprop=url&format=json&titles=" +
+            java.net.URLEncoder.encode(titles, "UTF-8")
+        val root = JSONObject(httpGet(url, 12000))
+        val pages = root.optJSONObject("query")?.optJSONObject("pages") ?: return emptyMap()
+        val want = files.associateBy { it.replace('_', ' ').trim().lowercase() }
+        val out = mutableMapOf<String, String>()
+        val keys = pages.keys()
+        for (k in keys) {
+            val p = pages.optJSONObject(k) ?: continue
+            val u = p.optJSONArray("imageinfo")?.optJSONObject(0)?.optString("url").orEmpty()
+            if (u.isBlank()) continue
+            val fname = p.optString("title").substringAfter(':', "").replace('_', ' ').trim().lowercase()
+            want[fname]?.let { out[it] = u }
+        }
+        return out
     }
 
     // ---------- 兜底镜像（GitHub 上的季节 + 复刻排期快照） ----------
@@ -1442,7 +1549,8 @@ object SkyRepository {
                                     name = n,
                                     map = a.optString("map"),
                                     items = a.optJSONArray("items").toStrList(),
-                                    passItems = a.optJSONArray("passItems").toStrList()
+                                    passItems = a.optJSONArray("passItems").toStrList(),
+                                    avatarUrl = a.optString("avatarUrl").trim()
                                 )
                             )
                         }

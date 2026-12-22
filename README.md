@@ -21,11 +21,11 @@ App 端直连公开网页，字段级唯一权威源，互备降级，不做后�
 
 | 字段 | 来源 |
 |---|---|
-| 每日任务 + 攻略、碎石、季蜡 | skydaily 公开接口（游戏内小精灵数据）；失败退回其 GitHub 静态镜像（GuNanOvO/skydaily，MIT） |
+| 每日任务 + 攻略（含攻略过程图）、碎石、季蜡 | skydaily 公开接口（游戏内小精灵数据）；失败退回其 GitHub 静态镜像（GuNanOvO/skydaily，MIT） |
 | 大蜡烛地图、日程提醒 | 九游光遇专区每日文章 |
 | 官方活动公告 | skydaily 公告历史（官方作者 + 真实发布时间硬审核） |
 | 复刻先祖 | BWIKI 旅行先祖回归记录（直连失败用 GitHub 镜像）+ 网易大神官方动态预告（时间窗、外观线索、官方配图） |
-| 当前季节 | BWIKI「奇妙之旅」季节列表与季节页（直连失败或字段缺失时由 GitHub 镜像补全） |
+| 当前季节 | BWIKI「奇妙之旅」季节列表与季节页（含先祖立绘；直连失败或字段缺失时由 GitHub 镜像补全） |
 
 - **备用源**：SkyDailyInfo（[oivio-up/SkyDailyInfo](https://github.com/oivio-up/SkyDailyInfo)，MIT 许可）在 skydaily 抓不到时兜底每日任务与活动。
 - **源的类型不一样**：skydaily 是第三方 JSON 接口；SkyDailyInfo 是开源项目的静态 JSON；九游是门户网页内嵌 JSON（改版就会断，最脆）；BWIKI 是 MediaWiki 接口返回 wikitext（需自解析）；网易大神是站内 feed 接口（无公开文档）。App 内「逐源检索状态」每条右侧标了类型标签。

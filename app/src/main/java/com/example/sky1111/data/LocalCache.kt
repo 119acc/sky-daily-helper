@@ -60,7 +60,12 @@ object LocalCache {
         put("shardPlace", r.shardPlace)
         put("shardTimes", JSONArray().apply { r.shardTimes.forEach { put(JSONObject().put("start", it.start).put("end", it.end)) } })
         put("tasks", JSONArray().apply {
-            r.tasks.forEach { put(JSONObject().put("name", it.name).put("map", it.map).put("how", it.how)) }
+            r.tasks.forEach {
+                put(
+                    JSONObject().put("name", it.name).put("map", it.map).put("how", it.how)
+                        .put("guideImages", strArr(it.guideImages))
+                )
+            }
         })
         put("seasonCandleMap", r.seasonCandleMap)
         put("bigCandleMaps", strArr(r.bigCandleMaps))
@@ -155,6 +160,7 @@ object LocalCache {
                         .put("map", it.map)
                         .put("items", strArr(it.items))
                         .put("passItems", strArr(it.passItems))
+                        .put("avatarUrl", it.avatarUrl)
                 )
             }
         })
@@ -214,7 +220,9 @@ object LocalCache {
             val e = it.str("end")
             if (s.isEmpty() && e.isEmpty()) null else ShardTime(s, e)
         },
-        tasks = o.objList("tasks").map { DailyTask(it.str("name"), it.str("map"), it.str("how")) },
+        tasks = o.objList("tasks").map {
+            DailyTask(it.str("name"), it.str("map"), it.str("how"), it.strList("guideImages"))
+        },
         seasonCandleMap = o.str("seasonCandleMap"),
         bigCandleMaps = o.strList("bigCandleMaps"),
         eventName = o.str("eventName").takeIf { it.isNotEmpty() },
@@ -283,7 +291,7 @@ object LocalCache {
         prevSeason = o.str("prevSeason"),
         mapName = o.str("mapName"),
         ancestors = o.objList("ancestors").map {
-            SeasonAncestor(it.str("name"), it.str("map"), it.strList("items"), it.strList("passItems"))
+            SeasonAncestor(it.str("name"), it.str("map"), it.strList("items"), it.strList("passItems"), it.str("avatarUrl"))
         },
         source = o.str("source")
     )

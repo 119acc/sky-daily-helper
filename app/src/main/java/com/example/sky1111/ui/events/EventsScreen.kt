@@ -412,6 +412,18 @@ private fun AncestorTile(a: SeasonAncestor, modifier: Modifier = Modifier) {
             .padding(horizontal = 11.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (a.avatarUrl.isNotBlank()) {
+                RemoteImage(
+                    url = a.avatarUrl,
+                    contentDescription = a.name,
+                    targetWidthPx = 120,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(CandleOrange.copy(alpha = 0.10f))
+                )
+                Spacer(Modifier.width(8.dp))
+            }
             Text(
                 a.name,
                 fontSize = 14.sp,

@@ -111,6 +111,48 @@ def parse_ancestors(text):
     return res
 
 
+def fetch_wiki_file_urls(files):
+    """BWIKI 文件 → patchwiki 直链（批量 imageinfo 查询）"""
+    if not files:
+        return {}
+    titles = "|".join("File:" + f for f in files)
+    url = ("https://wiki.biligame.com/sky/api.php?action=query&prop=imageinfo&iiprop=url&format=json&titles="
+           + urllib.parse.quote(titles))
+    obj = json.loads(http_get(url))
+    pages = obj.get("query", {}).get("pages", {})
+    want = {f.replace("_", " ").strip().lower(): f for f in files}
+    out = {}
+    for p in pages.values():
+        ii = (p.get("imageinfo") or [{}])[0]
+        u = ii.get("url") or ""
+        title = p.get("title") or ""
+        fname = title.split(":", 1)[1] if ":" in title else title
+        key = fname.replace("_", " ").strip().lower()
+        if u and key in want:
+            out[want[key]] = u
+    return out
+
+
+def attach_avatars(ancestors, page):
+    """先祖立绘：季节页里的 [[file:UI-xxx.png|link=#先祖名]] → avatarUrl；失败只留空不影响其他字段"""
+    if not ancestors or not page:
+        return ancestors
+    try:
+        link_re = re.compile(r"\[\[\s*[Ff][Ii][Ll][Ee]\s*:\s*([^\]|]+?)\s*\|\s*link\s*=\s*#([^\]|]+?)\s*\]\]")
+        fmap = {}
+        for f, anchor in link_re.findall(page):
+            fmap.setdefault(anchor.strip(), f.strip())
+        need = {a["name"]: fmap[a["name"]] for a in ancestors if a["name"] in fmap}
+        urls = fetch_wiki_file_urls(set(need.values()))
+        for a in ancestors:
+            f = need.get(a["name"])
+            if f and f in urls:
+                a["avatarUrl"] = urls[f]
+    except Exception as e:
+        print("  avatar resolve failed: %s" % e, file=sys.stderr)
+    return ancestors
+
+
 def fetch_season(today):
     rows = parse_season_table(wiki_text(SEASON_LIST_PAGE))
     if not rows:
@@ -138,7 +180,7 @@ def fetch_season(today):
     map_m = re.search(r"==\s*季节地图\s*==\s*\r?\n+===\s*([^=\n]+?)\s*===", page)
     top = wiki_fields(top_m.group(1)) if top_m else {}
     intro = wiki_fields(intro_m.group(1)) if intro_m else {}
-    ancestors = parse_ancestors(page)
+    ancestors = attach_avatars(parse_ancestors(page), page)
     start = parse_iso(intro.get("开启时间", "")) or row["start"]
     end = parse_iso(intro.get("结束时间", "")) or row["end"]
     return {

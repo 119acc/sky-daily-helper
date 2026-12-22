@@ -31,7 +31,9 @@ data class ShardTime(val start: String, val end: String)
 data class DailyTask(
     val name: String,
     val map: String,
-    val how: String
+    val how: String,
+    /** 攻略过程图（skydaily / SkyDailyInfo 详情里的 images） */
+    val guideImages: List<String> = emptyList()
 )
 
 data class Reward(val name: String, val price: String = "")
@@ -135,12 +137,14 @@ data class TravelingSpirit(
     val imageUrl: String = ""
 )
 
-/** 季节先祖（BWIKI 季节页：先祖中文名 / 所在地图 / 物品 / 季卡物品） */
+/** 季节先祖（BWIKI 季节页：先祖中文名 / 所在地图 / 物品 / 季卡物品 / 立绘） */
 data class SeasonAncestor(
     val name: String,
     val map: String,
     val items: List<String>,
-    val passItems: List<String>
+    val passItems: List<String>,
+    /** 先祖立绘 URL（BWIKI File 图，经 imageinfo 解析）；取不到为空 */
+    val avatarUrl: String = ""
 )
 
 /** 当前季节 —— BWIKI「奇妙之旅」季节列表定档期，季节页补宣传语/先祖/任务数 */

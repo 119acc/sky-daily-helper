@@ -67,7 +67,7 @@ private sealed interface RemoteImageState {
 }
 
 private object RemoteBitmapCache {
-    private val lru = object : LruCache<String, ImageBitmap>(12 * 1024 * 1024) {
+    private val lru = object : LruCache<String, ImageBitmap>(20 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
     }
 
