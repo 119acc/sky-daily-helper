@@ -42,17 +42,18 @@ private fun sceneFor(date: LocalDate): ArtScene =
     ArtScene.entries[((date.toEpochDay() % 4) + 4).toInt() % 4]
 
 @Composable
-fun HeaderArt(date: LocalDate, modifier: Modifier = Modifier, reduceMotion: Boolean = false) {
+fun HeaderArt(date: LocalDate, modifier: Modifier = Modifier, reduceMotion: Boolean = false, active: Boolean = true) {
     val scene = sceneFor(date)
+    val running = !reduceMotion && active
     val infinite = rememberInfiniteTransition(label = "headerArt")
-    // 0..1 的慢循环相位；reduceMotion 时用固定值，画面完全静止
+    // 0..1 的慢循环相位；reduceMotion 或后台时用固定值，画面完全静止
     val phase by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(16000, easing = LinearEasing), RepeatMode.Restart),
         label = "artPhase"
     )
-    val p = if (reduceMotion) 0.22f else phase
+    val p = if (running) phase else 0.22f
     Canvas(modifier = modifier.fillMaxWidth(), contentDescription = scene.desc) {
         when (scene) {
             ArtScene.NightSky -> drawNightSky(p)

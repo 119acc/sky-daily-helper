@@ -5,9 +5,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +15,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,13 +43,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.sky1111.AppState
+import com.example.sky1111.ui.components.EmptyStateCard
+import com.example.sky1111.ui.components.LabelChip
+import com.example.sky1111.ui.components.formatFetchedAt
 import com.example.sky1111.ui.components.SectionCard
 import com.example.sky1111.ui.components.SectionTitle
 import com.example.sky1111.ui.components.SourceStatusRow
+import com.example.sky1111.ui.components.ToggleSwitch
 import com.example.sky1111.ui.components.TopBar
 import com.example.sky1111.ui.components.pressClickable
 import com.example.sky1111.ui.components.rememberReduceMotion
-import com.example.sky1111.ui.theme.CandleOrange
 import com.example.sky1111.ui.theme.ShardRed
 
 /**
@@ -80,19 +79,21 @@ fun NotificationsScreen(state: AppState) {
     }
 
     val reduce = rememberReduceMotion()
+    val primary = MaterialTheme.colorScheme.primary
     val enter = com.example.sky1111.ui.components.rememberStaggerEntrance(reduce)
 
     Column(modifier = Modifier.fillMaxSize().background(com.example.sky1111.ui.theme.pageBackgroundBrush())) {
         TopBar(
-            updateTime = state.data.search.lastAt.take(16).replace('T', ' '),
+            updateTime = formatFetchedAt(state.data.search.lastAt),
             refreshing = state.refreshing || state.syncing,
             onRefresh = { state.refresh() },
+            active = state.isForeground,
             trailing = {
                 IconButton(onClick = { state.showSources = true }) {
                     Icon(
                         Icons.Filled.Dns,
                         contentDescription = "检索源",
-                        tint = CandleOrange
+                        tint = primary
                     )
                 }
             }
@@ -122,20 +123,17 @@ fun NotificationsScreen(state: AppState) {
             )
             Spacer(Modifier.height(10.dp))
             if (announcements.isEmpty()) {
-                SectionCard(tonal = true) {
-                    Text("暂无官方公告", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                EmptyStateCard(title = "暂无官方公告")
             } else {
                 visibleAnns.forEachIndexed { index, a ->
-                    val originIndex = state.data.announcements.indexOf(a)
                     AnnouncementCard(
                         title = a.title,
                         excerpt = a.body.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.firstOrNull { !it.startsWith("【") }?.take(48).orEmpty(),
                         publishedAt = a.publishedAt,
                         unread = !a.seen,
                         onClick = {
-                            state.markAnnouncementRead(originIndex)
-                            state.showDetail(AppState.Detail.Announcement(originIndex))
+                            state.markAnnouncementRead(a.title, a.publishedAt)
+                            state.showDetail(AppState.Detail.Announcement("${a.title}|${a.publishedAt}"))
                         }
                     )
                     if (index != visibleAnns.lastIndex) Spacer(Modifier.height(10.dp))
@@ -155,7 +153,7 @@ fun NotificationsScreen(state: AppState) {
                             text = if (annExpanded.value) "收起" else "展开全部 ${announcements.size} 条",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
-                            color = CandleOrange
+                            color = primary
                         )
                     }
                 }
@@ -165,7 +163,7 @@ fun NotificationsScreen(state: AppState) {
                 Text(
                     "公告审核：${state.data.search.auditText}",
                     fontSize = 11.sp,
-                    color = CandleOrange,
+                    color = primary,
                     lineHeight = 17.sp
                 )
             }
@@ -247,12 +245,12 @@ fun NotificationsScreen(state: AppState) {
                         .padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(CandleOrange))
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(primary))
                     Spacer(Modifier.width(9.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             if (state.checkingUpdate) "正在检查更新…" else "检查更新",
-                            fontSize = 14.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -266,7 +264,7 @@ fun NotificationsScreen(state: AppState) {
                         androidx.compose.material3.CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = CandleOrange
+                            color = primary
                         )
                     } else {
                         Icon(
@@ -294,7 +292,7 @@ fun NotificationsScreen(state: AppState) {
                                 "发现新版本 v${r.latestVersion}（当前 v${r.currentVersion}）",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = CandleOrange
+                                color = primary
                             )
                             if (r.notes.isNotBlank()) {
                                 Spacer(Modifier.height(6.dp))
@@ -304,7 +302,7 @@ fun NotificationsScreen(state: AppState) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(CandleOrange)
+                                    .background(primary)
                                     .clickable {
                                         runCatching {
                                             context.startActivity(
@@ -337,12 +335,12 @@ fun NotificationsScreen(state: AppState) {
                         .padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(CandleOrange))
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(primary))
                     Spacer(Modifier.width(9.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             "开源许可与数据来源",
-                            fontSize = 14.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -376,7 +374,7 @@ fun NotificationsScreen(state: AppState) {
         com.example.sky1111.ui.components.FullWidthSheet(onDismiss = { showNotices.value = false }) {
             Text(
                 "开源许可与数据来源",
-                fontSize = 17.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -400,6 +398,7 @@ private fun AnnouncementCard(
     unread: Boolean,
     onClick: () -> Unit
 ) {
+    val primary = MaterialTheme.colorScheme.primary
     SectionCard(modifier = Modifier.pressClickable(onClick)) {
         Row(verticalAlignment = Alignment.Top) {
             Column(modifier = Modifier.weight(1f)) {
@@ -410,7 +409,7 @@ private fun AnnouncementCard(
                                 .padding(top = 7.dp)
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(CandleOrange)
+                                .background(primary)
                         )
                         Spacer(Modifier.width(7.dp))
                     }
@@ -437,17 +436,10 @@ private fun AnnouncementCard(
                 }
                 Spacer(Modifier.height(9.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(CandleOrange.copy(alpha = 0.14f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text("官方", fontSize = 10.sp, color = CandleOrange, fontWeight = FontWeight.Bold)
-                    }
+                    LabelChip("官方", active = true)
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        "发布于 ${publishedAt.take(16).replace('T', ' ')}",
+                        "发布于 ${formatFetchedAt(publishedAt)}",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -472,47 +464,20 @@ private fun ToggleDivider() {
 
 @Composable
 private fun ToggleRow(label: String, hint: String, checked: Boolean, onChange: () -> Unit) {
-    val reduce = rememberReduceMotion()
-    val anim = tween<Color>(if (reduce) 0 else 160)
-    val track by animateColorAsState(
-        targetValue = if (checked) CandleOrange else MaterialTheme.colorScheme.outline,
-        animationSpec = anim,
-        label = "track"
-    )
-    val thumbX by animateDpAsState(
-        targetValue = if (checked) 20.dp else 0.dp,
-        animationSpec = tween(if (reduce) 0 else 160),
-        label = "thumb"
-    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onChange)
+            .pressClickable(onChange)
             .padding(vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+            Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.height(2.dp))
             Text(hint, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.width(12.dp))
-        Box(
-            modifier = Modifier
-                .size(width = 46.dp, height = 26.dp)
-                .clip(RoundedCornerShape(13.dp))
-                .background(track)
-                .padding(3.dp),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            Box(
-                Modifier
-                    .offset(x = thumbX)
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .background(Color.White)
-            )
-        }
+        ToggleSwitch(checked = checked, onChange = { onChange() })
     }
 }
 

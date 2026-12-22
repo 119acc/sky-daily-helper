@@ -10,7 +10,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +62,9 @@ import com.example.sky1111.data.progress
 import com.example.sky1111.data.rangeText
 import com.example.sky1111.data.statusText
 import com.example.sky1111.data.totalDays
+import com.example.sky1111.ui.components.EmptyStateCard
+import com.example.sky1111.ui.components.LabelChip
+import com.example.sky1111.ui.components.formatFetchedAt
 import com.example.sky1111.ui.components.SectionCard
 import com.example.sky1111.ui.components.SectionTitle
 import com.example.sky1111.ui.components.RemoteImage
@@ -71,7 +73,6 @@ import com.example.sky1111.ui.components.TopBar
 import com.example.sky1111.ui.components.pressClickable
 import com.example.sky1111.ui.components.rememberNow
 import com.example.sky1111.ui.components.rememberReduceMotion
-import com.example.sky1111.ui.theme.CandleOrange
 import com.example.sky1111.ui.theme.CandleOrangeDim
 import com.example.sky1111.ui.theme.pageBackgroundBrush
 import java.time.LocalDate
@@ -115,9 +116,10 @@ fun EventsScreen(state: AppState) {
 
     Column(modifier = Modifier.fillMaxSize().background(pageBackgroundBrush())) {
         TopBar(
-            updateTime = state.data.search.lastAt.take(16).replace('T', ' '),
+            updateTime = formatFetchedAt(state.data.search.lastAt),
             refreshing = state.refreshing || state.syncing,
-            onRefresh = { state.refresh() }
+            onRefresh = { state.refresh() },
+            active = state.isForeground
         )
         androidx.compose.material3.pulltorefresh.PullToRefreshBox(
             isRefreshing = state.refreshing,
@@ -150,25 +152,14 @@ fun EventsScreen(state: AppState) {
                 )
                 Spacer(Modifier.height(10.dp))
                 if (ongoingSp.isEmpty() && upcomingSp.isEmpty()) {
-                    SectionCard(tonal = true) {
-                        Text(
-                            if (spirits.isEmpty()) "暂无复刻排期" else "当前没有复刻先祖",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            if (spirits.isEmpty()) {
-                                "这次没取到复刻数据，或当前确实没有可显示的复刻。数据源恢复后会自动出现；官方一般周二中午预告、周四 06:00 到临。"
-                            } else {
-                                "官方一般周二中午预告、周四 06:00 到临；公布后这里会自动出现。"
-                            },
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            lineHeight = 18.sp
-                        )
-                    }
+                    EmptyStateCard(
+                        title = if (spirits.isEmpty()) "暂无复刻排期" else "当前没有复刻先祖",
+                        subtitle = if (spirits.isEmpty()) {
+                            "这次没取到复刻数据，或当前确实没有可显示的复刻。数据源恢复后会自动出现；官方一般周二中午预告、周四 06:00 到临。"
+                        } else {
+                            "官方一般周二中午预告、周四 06:00 到临；公布后这里会自动出现。"
+                        }
+                    )
                     Spacer(Modifier.height(12.dp))
                 }
                 (ongoingSp + upcomingSp).forEach { (sp, s, e) ->
@@ -178,7 +169,7 @@ fun EventsScreen(state: AppState) {
                         end = e,
                         ongoing = !nowLdt.isBefore(s) && nowLdt.isBefore(e),
                         now = nowLdt,
-                        onClick = { state.showDetail(AppState.Detail.Traveling(state.data.traveling.indexOf(sp))) }
+                        onClick = { state.showDetail(AppState.Detail.Traveling("${sp.ancestor}|${sp.startAt.take(10)}|${sp.endAt.take(10)}")) }
                     )
                     Spacer(Modifier.height(10.dp))
                 }
@@ -242,16 +233,10 @@ fun EventsScreen(state: AppState) {
 
             if (items.isEmpty() && season == null) {
                 Spacer(Modifier.height(8.dp))
-                SectionCard(tonal = true) {
-                    Text("暂无活动与季节信息", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "没有从公告中解析到活动日程，也没有取到季节档期。下拉刷新重试，或稍后再看。",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        lineHeight = 18.sp
-                    )
-                }
+                EmptyStateCard(
+                    title = "暂无活动与季节信息",
+                    subtitle = "没有从公告中解析到活动日程，也没有取到季节档期。下拉刷新重试，或稍后再看。"
+                )
             }
             Spacer(Modifier.height(80.dp))
         }
@@ -266,7 +251,7 @@ private fun CollapseHeader(text: String, expanded: Boolean, onToggle: () -> Unit
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onToggle)
+            .pressClickable(onToggle)
             .padding(vertical = 10.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -288,6 +273,7 @@ private fun CollapseHeader(text: String, expanded: Boolean, onToggle: () -> Unit
 private fun SeasonHero(s: SeasonInfo, today: LocalDate) {
     val phase = s.phaseOn(today)
     val dark = isSystemInDarkTheme()
+    val primary = MaterialTheme.colorScheme.primary
     val shape = RoundedCornerShape(24.dp)
     Column(
         modifier = Modifier
@@ -296,12 +282,12 @@ private fun SeasonHero(s: SeasonInfo, today: LocalDate) {
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        CandleOrange.copy(alpha = if (dark) 0.22f else 0.18f),
+                        primary.copy(alpha = if (dark) 0.22f else 0.18f),
                         MaterialTheme.colorScheme.surface
                     )
                 )
             )
-            .border(1.dp, CandleOrange.copy(alpha = 0.30f), shape)
+            .border(1.dp, primary.copy(alpha = 0.30f), shape)
             .padding(18.dp)
     ) {
         Row(verticalAlignment = Alignment.Top) {
@@ -310,10 +296,10 @@ private fun SeasonHero(s: SeasonInfo, today: LocalDate) {
                     if (phase == SeasonPhase.UPCOMING) "下个季节" else "当前季节",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    color = CandleOrange
+                    color = primary
                 )
                 Spacer(Modifier.height(3.dp))
-                Text(s.name, fontSize = 25.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                Text(s.name, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                 if (s.slogan.isNotBlank()) {
                     Spacer(Modifier.height(3.dp))
                     Text(s.slogan, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -322,7 +308,7 @@ private fun SeasonHero(s: SeasonInfo, today: LocalDate) {
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(if (phase == SeasonPhase.ONGOING) CandleOrange else MaterialTheme.colorScheme.surfaceVariant)
+                    .background(if (phase == SeasonPhase.ONGOING) primary else MaterialTheme.colorScheme.surfaceVariant)
                     .padding(horizontal = 12.dp, vertical = 5.dp)
             ) {
                 Text(
@@ -380,32 +366,19 @@ private fun SeasonHero(s: SeasonInfo, today: LocalDate) {
             }
         }
         Spacer(Modifier.height(12.dp))
-        Text("来源：${s.source}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("来源：${s.source}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
 private fun SeasonChip(text: String, active: Boolean) {
-    val shape = RoundedCornerShape(8.dp)
-    Box(
-        modifier = Modifier
-            .clip(shape)
-            .background(if (active) CandleOrange.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface)
-            .border(1.dp, if (active) CandleOrange.copy(alpha = 0.30f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), shape)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-    ) {
-        Text(
-            text,
-            fontSize = 11.sp,
-            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-            color = if (active) CandleOrange else MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
+    LabelChip(text, active = active, outlined = true)
 }
 
 @Composable
 private fun AncestorTile(a: SeasonAncestor, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(14.dp)
+    val primary = MaterialTheme.colorScheme.primary
     Column(
         modifier = modifier
             .clip(shape)
@@ -422,13 +395,13 @@ private fun AncestorTile(a: SeasonAncestor, modifier: Modifier = Modifier) {
                     modifier = Modifier
                         .size(36.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(CandleOrange.copy(alpha = 0.10f))
+                        .background(primary.copy(alpha = 0.10f))
                 )
                 Spacer(Modifier.width(8.dp))
             }
             Text(
                 a.name,
-                fontSize = 14.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -436,7 +409,7 @@ private fun AncestorTile(a: SeasonAncestor, modifier: Modifier = Modifier) {
                 modifier = Modifier.weight(1f)
             )
             if (a.map.isNotBlank()) {
-                Text(a.map, fontSize = 10.sp, fontWeight = FontWeight.Medium, color = CandleOrange)
+                Text(a.map, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = primary)
             }
         }
         if (a.items.isNotEmpty()) {
@@ -471,61 +444,36 @@ private fun SpiritCard(
     now: java.time.LocalDateTime,
     onClick: () -> Unit
 ) {
+    val primary = MaterialTheme.colorScheme.primary
     SectionCard(tonal = !ongoing, featured = ongoing, modifier = Modifier.pressClickable(onClick)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(CandleOrange.copy(alpha = if (ongoing) 0.22f else 0.12f))
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(primary.copy(alpha = if (ongoing) 0.22f else 0.12f))
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
                 Text(
                     if (ongoing) "复刻中" else "即将复刻",
-                    fontSize = 10.sp,
-                    color = CandleOrange,
+                    fontSize = 11.sp,
+                    color = primary,
                     fontWeight = FontWeight.Bold
                 )
             }
             if (sp.kind.isNotBlank()) {
                 Spacer(Modifier.width(6.dp))
-                val special = sp.kind.contains("集体")
-                val kShape = RoundedCornerShape(6.dp)
-                Box(
-                    modifier = Modifier
-                        .clip(kShape)
-                        .background(if (special) CandleOrange.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant)
-                        .border(
-                            1.dp,
-                            if (special) CandleOrange.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
-                            kShape
-                        )
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        sp.kind,
-                        fontSize = 10.sp,
-                        fontWeight = if (special) FontWeight.Bold else FontWeight.Medium,
-                        color = if (special) CandleOrange else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                LabelChip(sp.kind, active = sp.kind.contains("集体"), outlined = true)
             }
             Spacer(Modifier.width(8.dp))
             Text(
                 sp.ancestor.ifBlank { "先祖身份待公布" },
-                fontSize = 17.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f)
             )
             if (sp.map.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(CandleOrange.copy(alpha = 0.14f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(sp.map, fontSize = 10.sp, color = CandleOrange, fontWeight = FontWeight.Medium)
-                }
+                LabelChip(sp.map, active = true)
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -559,7 +507,7 @@ private fun SpiritCard(
             if (ongoing) "正在进行 · 剩 ${spiritSpan(now, end)}" else "还有 ${spiritSpan(now, start)} 到临",
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
-            color = CandleOrange
+            color = primary
         )
         if (ongoing) {
             val total = java.time.Duration.between(start, end).toMillis().coerceAtLeast(1L)
@@ -589,7 +537,7 @@ private fun SpiritCard(
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text("来源：${sp.source}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("来源：${sp.source}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -630,26 +578,19 @@ private fun SpiritPastRow(sp: TravelingSpirit) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EventCard(item: ScheduleItem, today: LocalDate, state: AppState) {
-    val index = state.data.schedule.indexOf(item)
-    val startDate = runCatching { LocalDate.parse(item.startAt) }.getOrNull()
-    val endDate = runCatching { LocalDate.parse(item.endAt) }.getOrNull()
+    val startDate = runCatching { LocalDate.parse(item.startAt.take(10)) }.getOrNull()
+    val endDate = runCatching { LocalDate.parse(item.endAt.take(10)) }.getOrNull()
     val remaining = endDate?.let { ChronoUnit.DAYS.between(today, it).toInt() } ?: -1
     val started = startDate?.let { !it.isAfter(today) } ?: false
     val active = started && remaining >= 0
+    val detailKey = "${item.title}|${item.startAt.take(10)}|${item.endAt.take(10)}"
     SectionCard(
         featured = active,
         tonal = !active,
-        modifier = Modifier.pressClickable { state.showDetail(AppState.Detail.Schedule(index)) }
+        modifier = Modifier.pressClickable { state.showDetail(AppState.Detail.Schedule(detailKey)) }
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(CandleOrange.copy(alpha = 0.16f))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Text("活动", fontSize = 10.sp, color = CandleOrange, fontWeight = FontWeight.Bold)
-            }
+            LabelChip("活动", active = true)
             Spacer(Modifier.width(8.dp))
             Text(
                 item.title,
@@ -659,19 +600,10 @@ private fun EventCard(item: ScheduleItem, today: LocalDate, state: AppState) {
                 modifier = Modifier.weight(1f)
             )
             if (started && remaining >= 0) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(CandleOrange.copy(alpha = 0.12f))
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        if (remaining == 0) "今天结束" else "剩 $remaining 天",
-                        fontSize = 10.sp,
-                        color = CandleOrange,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
+                LabelChip(
+                    if (remaining == 0) "今天结束" else "剩 $remaining 天",
+                    active = true
+                )
                 Spacer(Modifier.width(4.dp))
             }
             Icon(

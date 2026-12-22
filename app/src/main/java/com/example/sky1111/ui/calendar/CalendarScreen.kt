@@ -8,6 +8,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import com.example.sky1111.ui.components.pressClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -41,6 +42,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -62,13 +65,16 @@ import com.example.sky1111.data.DayDigest
 import com.example.sky1111.data.SeasonInfo
 import com.example.sky1111.data.ShardType
 import com.example.sky1111.data.digestFor
+import com.example.sky1111.ui.components.EmptyStateCard
+import com.example.sky1111.ui.components.LabelChip
+import com.example.sky1111.ui.components.formatFetchedAt
 import com.example.sky1111.ui.components.FullWidthSheet
 import com.example.sky1111.ui.components.SectionCard
 import com.example.sky1111.ui.components.SectionTitle
 import com.example.sky1111.ui.components.TabDestination
+import com.example.sky1111.ui.components.ToggleSwitch
 import com.example.sky1111.ui.components.TopBar
 import com.example.sky1111.ui.components.rememberReduceMotion
-import com.example.sky1111.ui.theme.CandleOrange
 import com.example.sky1111.ui.theme.CandleOrangeDim
 import com.example.sky1111.ui.theme.ShardBlack
 import com.example.sky1111.ui.theme.ShardNone
@@ -100,6 +106,7 @@ fun CalendarScreen(state: AppState) {
 
     // 下拉刷新（与其他页一致的官方手势组件）
     val reduce = rememberReduceMotion()
+    val primary = MaterialTheme.colorScheme.primary
     val enter = com.example.sky1111.ui.components.rememberStaggerEntrance(reduce)
 
     val scroll = rememberScrollState()
@@ -136,12 +143,13 @@ fun CalendarScreen(state: AppState) {
 
     Column(modifier = Modifier.fillMaxSize().background(pageBackgroundBrush())) {
         TopBar(
-            updateTime = state.data.search.lastAt.take(16).replace('T', ' '),
+            updateTime = formatFetchedAt(state.data.search.lastAt),
             refreshing = state.refreshing || state.syncing,
             onRefresh = { state.refresh() },
+            active = state.isForeground,
             trailing = {
                 IconButton(onClick = { showFilter = true }) {
-                    Icon(Icons.Filled.FilterList, contentDescription = "筛选", tint = CandleOrange)
+                    Icon(Icons.Filled.FilterList, contentDescription = "筛选", tint = primary)
                 }
             }
         )
@@ -214,7 +222,7 @@ fun CalendarScreen(state: AppState) {
                     ) {
                         StatPill(ShardRed, "红石 $redDays 天", muted = redDays == 0)
                         StatPill(shardInk(ShardType.BLACK), "黑石 $blackDays 天", muted = blackDays == 0)
-                        if (eventMarks > 0) StatPill(CandleOrange, "活动/复刻起止 $eventMarks 天", muted = false)
+                        if (eventMarks > 0) StatPill(primary, "活动/复刻起止 $eventMarks 天", muted = false)
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -290,16 +298,8 @@ private fun FilterRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-        Box(
-            modifier = Modifier
-                .size(width = 46.dp, height = 26.dp)
-                .clip(RoundedCornerShape(13.dp))
-                .background(if (checked) CandleOrange else MaterialTheme.colorScheme.outline),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
-        ) {
-            Box(Modifier.padding(3.dp).size(20.dp).clip(CircleShape).background(Color.White))
-        }
+        Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+        ToggleSwitch(checked = checked, onChange = { onChange(it) })
     }
 }
 
@@ -307,12 +307,13 @@ private fun FilterRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 
 @Composable
 private fun MonthHeader(month: YearMonth, onPrev: () -> Unit, onNext: () -> Unit, onToday: () -> Unit) {
+    val primary = MaterialTheme.colorScheme.primary
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
                     "${month.monthValue}月",
-                    fontSize = 26.sp,
+                    fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -327,7 +328,7 @@ private fun MonthHeader(month: YearMonth, onPrev: () -> Unit, onNext: () -> Unit
             Spacer(Modifier.height(2.dp))
             Text(
                 "左右滑动翻月",
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
             )
         }
@@ -337,29 +338,42 @@ private fun MonthHeader(month: YearMonth, onPrev: () -> Unit, onNext: () -> Unit
         Spacer(Modifier.width(8.dp))
         Box(
             modifier = Modifier
-                .height(32.dp)
-                .clip(RoundedCornerShape(50))
-                .background(CandleOrange)
-                .clickable(onClick = onToday)
-                .padding(horizontal = 14.dp),
+                .size(48.dp)
+                .clickable(onClick = onToday),
             contentAlignment = Alignment.Center
         ) {
-            Text("今天", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold)
+            Box(
+                modifier = Modifier
+                    .height(32.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(primary)
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("今天", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold)
+            }
         }
     }
 }
 
 @Composable
 private fun CircleIconButton(icon: ImageVector, desc: String, onClick: () -> Unit) {
+    // 外层 48dp 触摸热区，内层圆形视觉保持 32dp
     Box(
         modifier = Modifier
-            .size(32.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .size(48.dp)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = desc, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = desc, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
+        }
     }
 }
 
@@ -451,12 +465,19 @@ private fun DayCell(
 ) {
     val isToday = date == today
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val primary = MaterialTheme.colorScheme.primary
     val shardType = if (inMonth && layers.shard) digest?.shardType ?: ShardType.NONE else ShardType.NONE
     val isBoundary = { k: BoundaryKind? -> k == BoundaryKind.START || k == BoundaryKind.END }
     val eventDot = inMonth && layers.event && isBoundary(digest?.eventKind)
     val spiritDot = inMonth && layers.spirit && isBoundary(digest?.spiritKind)
     val seasonDot = inMonth && layers.season && isBoundary(digest?.seasonKind)
     val shape = RoundedCornerShape(14.dp)
+    val dayDesc = buildList {
+        add("${date.monthValue}月${date.dayOfMonth}日")
+        if (isToday) add("今天")
+        if (selected) add("已选中")
+        if (digest?.shardPrediction == true) add("预测")
+    }.joinToString("，")
     Box(modifier = modifier.height(54.dp), contentAlignment = Alignment.Center) {
         Column(
             modifier = Modifier
@@ -464,8 +485,9 @@ private fun DayCell(
                 .height(50.dp)
                 .padding(horizontal = 2.dp)
                 .clip(shape)
-                .background(if (selected) CandleOrange.copy(alpha = 0.13f) else Color.Transparent)
-                .then(if (selected) Modifier.border(1.5.dp, CandleOrange.copy(alpha = 0.65f), shape) else Modifier)
+                .background(if (selected) primary.copy(alpha = 0.13f) else Color.Transparent)
+                .then(if (selected) Modifier.border(1.5.dp, primary.copy(alpha = 0.65f), shape) else Modifier)
+                .semantics { contentDescription = dayDesc }
                 .clickable {
                     haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                     onClick()
@@ -475,7 +497,7 @@ private fun DayCell(
         ) {
             if (isToday) {
                 Box(
-                    modifier = Modifier.size(24.dp).clip(CircleShape).background(CandleOrange),
+                    modifier = Modifier.size(24.dp).clip(CircleShape).background(primary),
                     contentAlignment = Alignment.Center
                 ) {
                     Text("${date.dayOfMonth}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
@@ -507,7 +529,7 @@ private fun DayCell(
                                 .border(1.dp, ink.copy(alpha = 0.80f), RoundedCornerShape(4.dp)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(label, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = ink, lineHeight = 9.sp)
+                            Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ink, lineHeight = 11.sp)
                         }
                     } else {
                         val (bg, fg) = shardBadgeColors(shardType)
@@ -520,16 +542,16 @@ private fun DayCell(
                         ) {
                             Text(
                                 label,
-                                fontSize = 9.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = fg,
-                                lineHeight = 9.sp
+                                lineHeight = 11.sp
                             )
                         }
                     }
                 }
                 if (eventDot) {
-                    Box(Modifier.size(5.dp).clip(CircleShape).background(CandleOrange))
+                    Box(Modifier.size(5.dp).clip(CircleShape).background(primary))
                 }
                 if (spiritDot) {
                     Box(Modifier.size(5.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant))
@@ -566,6 +588,7 @@ private fun StatPill(color: Color, text: String, muted: Boolean) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DayDetailCard(digest: DayDigest, today: LocalDate, season: SeasonInfo?, onGoToday: () -> Unit) {
+    val primary = MaterialTheme.colorScheme.primary
     val date = digest.date
     val isToday = date == today
     val isFuture = date.isAfter(today)
@@ -590,22 +613,22 @@ private fun DayDetailCard(digest: DayDigest, today: LocalDate, season: SeasonInf
                 modifier = Modifier
                     .size(54.dp)
                     .clip(tileShape)
-                    .background(if (isToday) CandleOrange else CandleOrange.copy(alpha = 0.14f))
-                    .then(if (isToday) Modifier else Modifier.border(1.dp, CandleOrange.copy(alpha = 0.30f), tileShape)),
+                    .background(if (isToday) primary else primary.copy(alpha = 0.14f))
+                    .then(if (isToday) Modifier else Modifier.border(1.dp, primary.copy(alpha = 0.30f), tileShape)),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
                 Text(
                     "${date.monthValue}月",
-                    fontSize = 9.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
-                    color = if (isToday) Color.White.copy(alpha = 0.92f) else CandleOrange
+                    color = if (isToday) Color.White.copy(alpha = 0.92f) else primary
                 )
                 Text(
                     "${date.dayOfMonth}",
-                    fontSize = 21.sp,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (isToday) Color.White else CandleOrange,
+                    color = if (isToday) Color.White else primary,
                     lineHeight = 23.sp
                 )
             }
@@ -618,13 +641,13 @@ private fun DayDetailCard(digest: DayDigest, today: LocalDate, season: SeasonInf
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(if (isToday) CandleOrange.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant)
+                    .background(if (isToday) primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant)
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text(
                     tagText,
-                    fontSize = 10.sp,
-                    color = if (isToday) CandleOrange else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    color = if (isToday) primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = FontWeight.Medium
                 )
             }
@@ -667,7 +690,10 @@ private fun DayDetailCard(digest: DayDigest, today: LocalDate, season: SeasonInf
             if (digest.shardPrediction && digest.shardType != ShardType.NONE) {
                 if (digest.shardTimes.isEmpty()) Spacer(Modifier.height(4.dp))
                 Text(
-                    if (isFuture) "场次按规则推算，地点当日公布" else "该日没有速报存档，以上仅按规则推算",
+                    when {
+                        isFuture -> "场次按规则推算，地点当日公布"
+                        else -> "已超出最近 14 天历史存档范围，以上仅按规则推算"
+                    },
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -683,7 +709,7 @@ private fun DayDetailCard(digest: DayDigest, today: LocalDate, season: SeasonInf
                 RowDivider()
                 DetailRow("季节") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(s.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = CandleOrange)
+                        Text(s.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = primary)
                         Spacer(Modifier.width(6.dp))
                         InfoTag(text = "第 $dayNo 天 / 共 $total 天", active = false)
                         if (date == sStart || date == sEnd) {
@@ -700,7 +726,7 @@ private fun DayDetailCard(digest: DayDigest, today: LocalDate, season: SeasonInf
             RowDivider()
             DetailRow("活动") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(ev.title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = CandleOrange)
+                    Text(ev.title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = primary)
                     Spacer(Modifier.width(6.dp))
                     BoundaryTag(digest.eventKind, isToday = isToday)
                 }
@@ -716,7 +742,7 @@ private fun DayDetailCard(digest: DayDigest, today: LocalDate, season: SeasonInf
                         sp.ancestor.ifBlank { "先祖身份待公布" },
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (sp.ancestor.isBlank()) MaterialTheme.colorScheme.onSurface else CandleOrange
+                        color = if (sp.ancestor.isBlank()) MaterialTheme.colorScheme.onSurface else primary
                     )
                     if (sp.map.isNotBlank()) {
                         Spacer(Modifier.width(6.dp))
@@ -743,12 +769,18 @@ private fun DayDetailCard(digest: DayDigest, today: LocalDate, season: SeasonInf
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onGoToday)
-                        .padding(vertical = 2.dp),
+                        .padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("任务 · 季蜡大蜡 · 提醒 去今日页看", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = CandleOrange)
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = CandleOrange, modifier = Modifier.size(16.dp))
+                    Text("任务 · 季蜡大蜡 · 提醒 去今日页看", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = primary)
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = primary, modifier = Modifier.size(16.dp))
                 }
+            }
+        } else if (digest.hasActual && digest.tasks.isEmpty()) {
+            // 历史存档：当天有碎石/蜡烛等记录，但存档未回传任务清单，与“无存档”区分提示
+            RowDivider()
+            DetailRow("任务") {
+                Text("当日速报存档未收录任务清单", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -774,19 +806,7 @@ private fun RowDivider() {
 
 @Composable
 private fun InfoTag(text: String, active: Boolean) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (active) CandleOrange.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-    ) {
-        Text(
-            text,
-            fontSize = 12.sp,
-            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-            color = if (active) CandleOrange else MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
+    LabelChip(text, active = active)
 }
 
 @Composable
@@ -799,11 +819,11 @@ private fun BoundaryTag(kind: BoundaryKind, isToday: Boolean) {
     }
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
-        Text(text, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(text, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -876,11 +896,9 @@ private fun MonthScheduleCard(month: YearMonth, data: AppData, today: LocalDate,
                 SectionTitle(text = "本月日程", trailing = if (ordered.isEmpty()) "暂无" else "${ordered.size} 项")
                 if (ordered.isEmpty()) {
                     Spacer(Modifier.height(10.dp))
-                    Text(
-                        "这个月没有活动、复刻或季节排期。翻到下个月看看，或到活动页查看全部日程。",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        lineHeight = 18.sp
+                    EmptyStateCard(
+                        title = "本月暂无排期",
+                        subtitle = "这个月没有活动、复刻或季节排期。翻到下个月看看，或到活动页查看全部日程。"
                     )
                 } else {
                     Spacer(Modifier.height(4.dp))
@@ -905,7 +923,7 @@ private fun MonthScheduleCard(month: YearMonth, data: AppData, today: LocalDate,
                     Spacer(Modifier.height(10.dp))
                     Text(
                         "点一项：跳到它覆盖的日期（进行中的跳到今天）",
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                     )
                 }
@@ -917,8 +935,9 @@ private fun MonthScheduleCard(month: YearMonth, data: AppData, today: LocalDate,
 @Composable
 private fun AgendaRow(month: YearMonth, span: ScheduleSpan, today: LocalDate, onClick: () -> Unit) {
     val phase = spanPhase(span, today)
+    val primary = MaterialTheme.colorScheme.primary
     val color = when (span.kind) {
-        SpanKind.EVENT -> CandleOrange
+        SpanKind.EVENT -> primary
         SpanKind.SPIRIT -> MaterialTheme.colorScheme.onSurfaceVariant
         SpanKind.SEASON -> CandleOrangeDim
     }
@@ -930,14 +949,14 @@ private fun AgendaRow(month: YearMonth, span: ScheduleSpan, today: LocalDate, on
         SpanPhase.UPCOMING -> if (daysToStart <= 0) "今天开始" else "$daysToStart 天后开始"
         SpanPhase.ENDED -> "已结束"
     }
-    val statusFg = if (ended) MaterialTheme.colorScheme.onSurfaceVariant else CandleOrange
-    val statusBg = if (ended) MaterialTheme.colorScheme.surfaceVariant else CandleOrange.copy(alpha = 0.14f)
+    val statusFg = if (ended) MaterialTheme.colorScheme.onSurfaceVariant else primary
+    val statusBg = if (ended) MaterialTheme.colorScheme.surfaceVariant else primary.copy(alpha = 0.14f)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .pressClickable(onClick)
             .padding(vertical = 11.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -977,7 +996,7 @@ private fun AgendaRow(month: YearMonth, span: ScheduleSpan, today: LocalDate, on
                 .background(statusBg)
                 .padding(horizontal = 9.dp, vertical = 4.dp)
         ) {
-            Text(statusText, fontSize = 10.sp, fontWeight = FontWeight.Medium, color = statusFg)
+            Text(statusText, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = statusFg)
         }
     }
 }

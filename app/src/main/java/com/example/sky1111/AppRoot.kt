@@ -12,10 +12,12 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -34,6 +36,8 @@ import com.example.sky1111.ui.components.FullWidthSheet
 import com.example.sky1111.ui.components.GlassBottomBar
 import com.example.sky1111.ui.components.NoticeCapsule
 import com.example.sky1111.ui.components.RemoteImage
+import com.example.sky1111.ui.components.SheetBodyCopyable
+import com.example.sky1111.ui.components.SheetSourceRow
 import com.example.sky1111.ui.components.TabDestination
 import com.example.sky1111.ui.components.rememberReduceMotion
 import kotlinx.coroutines.delay
@@ -50,7 +54,14 @@ fun AppRoot() {
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) state.onForeground()
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    state.setForeground(true)
+                    state.onForeground()
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> state.setForeground(false)
+                else -> {}
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -81,6 +92,7 @@ fun AppRoot() {
                     GlassBottomBar(
                         current = state.currentTab,
                         unreadCount = state.unreadCount,
+                        active = state.isForeground,
                         onSelect = { state.currentTab = it }
                     )
                 }
@@ -102,12 +114,15 @@ fun AppRoot() {
                     },
                     label = "tab"
                 ) { tab ->
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        when (tab) {
-                            TabDestination.Today -> com.example.sky1111.ui.today.TodayScreen(state)
-                            TabDestination.Calendar -> com.example.sky1111.ui.calendar.CalendarScreen(state)
-                            TabDestination.Events -> com.example.sky1111.ui.events.EventsScreen(state)
-                            TabDestination.Notifications -> com.example.sky1111.ui.notifications.NotificationsScreen(state)
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                        // 平板/折叠屏：内容列限宽居中，避免卡片被拉满、文字行长过长；手机宽度内不生效
+                        Box(Modifier.widthIn(max = 560.dp).fillMaxHeight()) {
+                            when (tab) {
+                                TabDestination.Today -> com.example.sky1111.ui.today.TodayScreen(state)
+                                TabDestination.Calendar -> com.example.sky1111.ui.calendar.CalendarScreen(state)
+                                TabDestination.Events -> com.example.sky1111.ui.events.EventsScreen(state)
+                                TabDestination.Notifications -> com.example.sky1111.ui.notifications.NotificationsScreen(state)
+                            }
                         }
                     }
                 }
@@ -140,11 +155,11 @@ fun AppRoot() {
 private fun androidx.compose.foundation.layout.ColumnScope.SheetContent(state: AppState, detail: AppState.Detail) {
     when (detail) {
         is AppState.Detail.Task -> {
-            val task = state.data.report.tasks.getOrNull(detail.index) ?: return
+            val task = state.data.report.tasks.firstOrNull { state.taskKey(it.name) == detail.key } ?: return
             SheetTitle(task.name)
             SheetMeta("所在地图：${task.map}")
             if (task.how.isNotBlank()) {
-                SheetBody(task.how)
+                SheetBodyCopyable(task.how)
             } else {
                 SheetBody("这个任务没有更多文字说明：进入${task.map}，按任务描述完成即可，每日 06:00 刷新。")
             }
@@ -163,30 +178,36 @@ private fun androidx.compose.foundation.layout.ColumnScope.SheetContent(state: A
             SheetSource(state.data.report.sourceName)
         }
         is AppState.Detail.Announcement -> {
-            val a = state.data.announcements.getOrNull(detail.index) ?: return
+            val a = state.data.announcements.firstOrNull {
+                "${it.title}|${it.publishedAt}" == detail.key
+            } ?: return
             SheetTitle(a.title)
             SheetMeta("${a.source} · 发布于 ${friendlyDateTime(a.publishedAt)}")
             SheetBody("作者：${a.author}")
             if (a.body.isNotBlank()) {
-                SheetBody(a.body)
+                SheetBodyCopyable(a.body)
             } else {
                 SheetBody("本条公告已通过时效硬审核（官方作者 + 真实发布时间），按发布时间倒序展示。")
             }
-            SheetSource(listOf(a.source, a.sourceUrl).filter { it.isNotBlank() }.joinToString(" · "))
+            SheetSourceRow(a.source, a.sourceUrl)
         }
         is AppState.Detail.Schedule -> {
-            val s = state.data.schedule.getOrNull(detail.index) ?: return
+            val s = state.data.schedule.firstOrNull {
+                "${it.title}|${it.startAt.take(10)}|${it.endAt.take(10)}" == detail.key
+            } ?: return
             SheetTitle(s.title)
             SheetMeta("${friendlyDate(s.startAt)} — ${friendlyDate(s.endAt)}")
-            if (s.description.isNotBlank()) SheetBody(s.description)
+            if (s.description.isNotBlank()) SheetBodyCopyable(s.description)
             if (s.rewards.isNotEmpty()) {
                 SheetBody("可兑换：" + s.rewards.joinToString("、") { r -> if (r.price.isBlank()) r.name else "${r.name}（${r.price}）" })
             }
             if (s.location.isNotBlank()) SheetBody("入口：${s.location}")
-            SheetSource(listOf(s.source, s.sourceUrl).filter { it.isNotBlank() }.joinToString(" · "))
+            SheetSourceRow(s.source, s.sourceUrl)
         }
         is AppState.Detail.Traveling -> {
-            val sp = state.data.traveling.getOrNull(detail.index) ?: return
+            val sp = state.data.traveling.firstOrNull {
+                "${it.ancestor}|${it.startAt.take(10)}|${it.endAt.take(10)}" == detail.key
+            } ?: return
             SheetTitle(sp.ancestor.ifBlank { "复刻先祖（身份待公布）" })
             SheetMeta("${friendlyDateTime(sp.startAt)} — ${friendlyDateTime(sp.endAt)}")
             val info = buildList {
@@ -195,7 +216,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SheetContent(state: A
                 if (sp.season.isNotBlank()) add("来自季节：${sp.season}")
             }.joinToString("\n")
             if (info.isNotBlank()) SheetBody(info)
-            if (sp.note.isNotBlank()) SheetBody("官方预告：${sp.note}")
+            if (sp.note.isNotBlank()) SheetBodyCopyable("官方预告：${sp.note}")
             if (sp.imageUrl.isNotBlank()) {
                 RemoteImage(
                     url = sp.imageUrl,
@@ -211,7 +232,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SheetContent(state: A
             if (sp.items.isEmpty() && sp.ancestor.isBlank()) {
                 SheetBody("官方通常周二中午预告、周四 06:00 到临；公布后这里会自动补全先祖身份与可兑换物品。")
             }
-            SheetSource(sp.source)
+            SheetSourceRow(sp.source, "")
         }
     }
 }

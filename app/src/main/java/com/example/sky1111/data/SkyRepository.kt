@@ -266,7 +266,7 @@ object SkyRepository {
                     "skydaily 公开 API",
                     sd.fold(
                         { "已取到 ${it.tasks.size} 条任务 · ${it.fetchedAt.take(16).replace('T', ' ')}" + if (it.fromMirror) " · 来自 GitHub 镜像" else "" },
-                        { "失败：${it.message?.take(40) ?: "未知原因"}" }
+                        { failReason(it) }
                     ),
                     "https://skydaily.nankki.com/",
                     "第三方接口"
@@ -277,7 +277,7 @@ object SkyRepository {
                     "SkyDailyInfo（GitHub Pages）",
                     sdi.fold(
                         { "已取到 ${it.tasks.size} 条任务 · ${it.fetchedAt.take(16).replace('T', ' ')}" },
-                        { "失败：${it.message?.take(40) ?: "未知原因"}" }
+                        { failReason(it) }
                     ),
                     "https://oivio-up.github.io/SkyDailyInfo/",
                     "开源数据"
@@ -292,7 +292,7 @@ object SkyRepository {
                             val season = if (n.seasonCandleMap.isBlank()) "" else " · 季蜡 ${n.seasonCandleMap}"
                             "$big$season · 日程 ${n.notes.size} 条"
                         },
-                        { "失败：${it.message?.take(40) ?: "未知原因"}" }
+                        { failReason(it) }
                     ),
                     NINE_URL,
                     "网页抓取"
@@ -310,7 +310,7 @@ object SkyRepository {
                         {
                             val err = it.message?.take(36) ?: "未知原因"
                             if (mirrorTraveling.isNotEmpty()) "直连失败（$err）· 已用镜像兜底 ${mirrorTraveling.size} 期"
-                            else "失败：$err"
+                            else failReason(it)
                         }
                     ),
                     "https://wiki.biligame.com/sky/旅行先祖回归记录",
@@ -328,7 +328,7 @@ object SkyRepository {
                         {
                             val err = it.message?.take(36) ?: "未知原因"
                             if (mirrorSeason != null) "直连失败（$err）· 已用镜像兜底：${mirrorSeason.name}"
-                            else "失败：$err"
+                            else failReason(it)
                         }
                     ),
                     BWIKI_SEASON_PAGE_BASE + (seasonRes.getOrNull()?.name ?: "奇妙之旅"),
@@ -347,7 +347,7 @@ object SkyRepository {
                             "已取到 ${parts.joinToString(" · ")}" +
                                 if (m.updatedAt.isNotBlank()) " · 同步于 ${m.updatedAt.take(16).replace('T', ' ')}" else ""
                         },
-                        { "未取到：${it.message?.take(40) ?: "未知原因"}" }
+                        { failReason(it, "未取到") }
                     ),
                     "https://github.com/119acc/sky-daily-helper/blob/master/data/fallback.json",
                     "开源镜像"
@@ -361,7 +361,7 @@ object SkyRepository {
                             if (h == null) "已检查 · 暂无新的复刻预告"
                             else "已预告 ${h.startAt.replace('T', ' ')} 到临" + if (h.map.isNotBlank()) " · ${h.map}" else ""
                         },
-                        { "失败：${it.message?.take(40) ?: "未知原因"}" }
+                        { failReason(it) }
                     ),
                     "https://ds.163.com/",
                     "内部接口"
@@ -372,7 +372,7 @@ object SkyRepository {
                     "skydaily 公告历史",
                     noticeRes.fold(
                         { "${announceAudit.statusText()} · 解析活动 ${schedule.size} 个" },
-                        { "失败：${it.message?.take(40) ?: "未知原因"}" }
+                        { failReason(it) }
                     ),
                     "https://skydaily.nankki.com/",
                     "第三方接口"
@@ -407,7 +407,7 @@ object SkyRepository {
                                     }.ifEmpty { listOf("已取到（未提供可用字段）") }
                                     parts.joinToString(" · ")
                                 },
-                                { "失败：${it.message?.take(40) ?: "未知原因"}" }
+                                { failReason(it) }
                             )
                         },
                         src.url,
@@ -534,13 +534,18 @@ object SkyRepository {
         )
     }
 
-    /** 算法兜底放在合并之后：真实源值优先，源没给才用算法补地点 / 季蜡 */
+    /** 算法兜底放在合并之后：真实源值优先，源没给才用算法补地点 / 季蜡，并标注为本地预测 */
     private fun finishReport(r: Report, today: LocalDate): Report {
         val d = runCatching { LocalDate.parse(r.date) }.getOrDefault(today)
+        val placeGuessed = r.shardType != ShardType.NONE && r.shardPlace.isBlank()
+        val place = if (placeGuessed) ShardAlgorithm.shardPlace(d) else r.shardPlace
+        val mapGuessed = r.seasonCandleMap.isBlank()
+        val map = if (mapGuessed) ShardAlgorithm.seasonCandleMap(d) else r.seasonCandleMap
         return r.copy(
-            shardPlace = if (r.shardType != ShardType.NONE && r.shardPlace.isBlank())
-                ShardAlgorithm.shardPlace(d) else r.shardPlace,
-            seasonCandleMap = r.seasonCandleMap.ifBlank { ShardAlgorithm.seasonCandleMap(d) }
+            shardPlace = place,
+            seasonCandleMap = map,
+            shardPlaceGuessed = placeGuessed,
+            seasonMapGuessed = mapGuessed
         )
     }
 
@@ -560,16 +565,27 @@ object SkyRepository {
     }
 
     /**
-     * 公告合并：本次审核结果为主；上次有、本次缺的未过期公告补回（与 30 天硬审核同规则：有标题、可解析发布时间、
-     * 发布时间在 30 天内；按标题去重）。避免公告源某次返回条数变少时旧公告整批消失。
+     * 公告合并：本次审核结果为主；同标题条目若本次正文/作者/来源缺失，从上次条目补全，已读状态沿用；
+     * 上次有、本次缺的未过期公告补回（30 天硬审核：有标题、可解析发布时间、发布时间在 30 天内；按标题去重）。
      */
     private fun mergeAnnouncements(
         fresh: List<Announcement>,
         prev: List<Announcement>,
         today: LocalDate
     ): List<Announcement> {
-        // 与 buildAnnouncements 一致按「标题」去重：本次已有同标题公告（哪怕是更新的一条）就不再补回旧的
-        val titles = fresh.map { it.title }.toSet()
+        val prevByTitle = prev.associateBy { it.title }
+        // 同标题字段级补全：本次缺的内容沿用上条，已读状态保留
+        val merged = fresh.map { f ->
+            val old = prevByTitle[f.title] ?: return@map f
+            f.copy(
+                body = f.body.ifBlank { old.body },
+                author = f.author.ifBlank { old.author },
+                source = f.source.ifBlank { old.source },
+                sourceUrl = f.sourceUrl.ifBlank { old.sourceUrl },
+                seen = f.seen || old.seen
+            )
+        }
+        val titles = merged.map { it.title }.toSet()
         val cutoff = today.minusDays(30)
         val keepPrev = prev.filter { a ->
             if (a.title.isBlank() || a.title in titles || a.publishedAt.isBlank()) return@filter false
@@ -578,7 +594,7 @@ object SkyRepository {
             }.getOrNull()
             published != null && !published.isBefore(cutoff)
         }
-        return (fresh + keepPrev).sortedByDescending { publishedAtMillis(it) }
+        return (merged + keepPrev).sortedByDescending { publishedAtMillis(it) }
     }
 
     /** 复刻排期合并：按开始日期去重，本次为主；上次有而本次漏掉的（120 天窗口内）补回；同日条目缺的线索/配图从上次补 */
@@ -650,9 +666,9 @@ object SkyRepository {
         }
     }
 
-    /** 校验：日期=今天 且 任务达到下限（≥3 条）。不绑定固定条数，源任务数增减都不误判 */
+    /** 校验：日期=今天即视为今日真数据；任务条数作为次级排序信号，不再用 ≥3 条硬门槛把当天少发任务的真数据判成无效，避免被旧快照顶替 */
     private fun isValid(p: DailyPayload, today: LocalDate): Boolean =
-        p.date == today.toString() && p.tasks.size >= 3
+        p.date == today.toString()
 
     // ---------- 源①：skydaily ----------
 
@@ -1640,6 +1656,22 @@ object SkyRepository {
             }
         }
         throw last ?: RuntimeException("无可用地址")
+    }
+
+    /**
+     * 失败原因归类：网络类（连不上 / 超时 / HTTP 状态码）与解析/内容类（200 但缺字段、正则未匹配、无条目）分开标注，
+     * 便于在检索状态行排查是断网还是源结构变化。
+     */
+    private fun failReason(t: Throwable, prefix: String = "失败"): String {
+        val msg = t.message?.take(40) ?: "未知原因"
+        val net = when (t) {
+            is java.net.UnknownHostException, is java.net.SocketTimeoutException,
+            is java.net.ConnectException, is java.net.HttpRetryException,
+            is javax.net.ssl.SSLException -> true
+            else -> msg.startsWith("HTTP") || msg == "无可用地址" || msg == "请求失败" ||
+                msg.contains("超时", ignoreCase = true) || msg.contains("timeout", ignoreCase = true)
+        }
+        return if (net) "$prefix · 网络：$msg" else "$prefix · 解析/内容：$msg"
     }
 
     private fun httpGet(url: String, timeoutMs: Int = 8000): String {

@@ -37,3 +37,9 @@ fun humanizeMinutes(minutes: Long): String = when {
     minutes >= 60 -> "${minutes / 60} 小时 ${minutes % 60} 分"
     else -> "$minutes 分钟"
 }
+
+/** ISO 时间戳 → "yyyy-MM-dd HH:mm"；空串/解析缺失返回空串，供来源行统一展示 */
+fun formatFetchedAt(iso: String): String {
+    if (iso.isBlank()) return ""
+    return iso.take(16).replace('T', ' ')
+}

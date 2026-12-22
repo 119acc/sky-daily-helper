@@ -4,6 +4,9 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneId
 
 /**
  * 本地离线缓存 —— 把最近一次检索到的整份 AppData 落到 filesDir/cache.json。
@@ -26,7 +29,7 @@ object LocalCache {
         if (!f.exists() || f.length() <= 0L) return null
         return runCatching {
             val o = JSONObject(f.readText())
-            if (o.optInt("v", 0) != VERSION) return null
+            // 版本不强制相等：各字段读取均走 opt 缺省，旧版缓存缺字段按默认值容错解码，避免模型升级后整份离线快照丢失
             decodeAppData(o)
         }.getOrNull()
     }
@@ -56,12 +59,34 @@ object LocalCache {
         put("today", d.today)
         put("report", reportJson(d.report))
         put("schedule", JSONArray().apply { d.schedule.forEach { put(scheduleJson(it)) } })
-        put("announcements", JSONArray().apply { d.announcements.forEach { put(announcementJson(it)) } })
+        // 落盘裁剪：公告只留 30 天内、复刻只留 120 天窗内，过期条目不进缓存，控制 cache.json 体积
+        put("announcements", JSONArray().apply {
+            d.announcements.filter { announcementFresh(it.publishedAt) }.forEach { put(announcementJson(it)) }
+        })
         put("history", JSONObject().apply { d.history.forEach { (k, v) -> put(k, reportJson(v)) } })
         put("search", searchJson(d.search))
         put("prefs", prefsJson(d.prefs))
-        put("traveling", JSONArray().apply { d.traveling.forEach { put(travelingJson(it)) } })
+        put("traveling", JSONArray().apply {
+            d.traveling.filter { travelingFresh(it.startAt) }.forEach { put(travelingJson(it)) }
+        })
         d.season?.let { put("season", seasonJson(it)) }
+    }
+
+    private val CACHE_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
+
+    /** 公告是否在 30 天缓存窗内；时间解析不出来时保守保留 */
+    private fun announcementFresh(at: String): Boolean {
+        if (at.isBlank()) return true
+        val pub = runCatching { OffsetDateTime.parse(at).toLocalDate() }.getOrNull() ?: return true
+        return !pub.isBefore(LocalDate.now(CACHE_ZONE).minusDays(30))
+    }
+
+    /** 复刻是否在 120 天缓存窗内；日期解析不出来时保守保留 */
+    private fun travelingFresh(start: String): Boolean {
+        val day = start.take(10)
+        if (day.isBlank()) return true
+        val d = runCatching { LocalDate.parse(day) }.getOrNull() ?: return true
+        return !d.isBefore(LocalDate.now(CACHE_ZONE).minusDays(120))
     }
 
     private fun strArr(list: List<String>): JSONArray = JSONArray().apply { list.forEach { put(it) } }

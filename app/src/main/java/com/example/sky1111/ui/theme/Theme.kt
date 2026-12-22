@@ -9,16 +9,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
 private val LightColorScheme = lightColorScheme(
-    primary = CandleOrange,
+    // 亮态主色用深橙，保证橙字/图标/描边在白底上可读；填充按钮白字
+    primary = LightPrimary,
     onPrimary = Color.White,
     secondary = CandleOrangeDim,
+    primaryContainer = CandleOrange.copy(alpha = 0.14f),
+    onPrimaryContainer = LightPrimary,
     background = Color.White,
     onBackground = Color(0xFF1A1A1A),
     surface = Color.White,
     onSurface = Color(0xFF1A1A1A),
     surfaceVariant = Color(0xFFF4F4F5),
-    onSurfaceVariant = Color(0xFF6B6B70),
-    outline = Color(0xFFE4E4E7),
+    onSurfaceVariant = Color(0xFF55555C),
+    outline = Color(0xFFD8D8DC),
     error = ShardRed
 )
 
@@ -26,13 +29,16 @@ private val DarkColorScheme = darkColorScheme(
     primary = CandleOrange,
     onPrimary = Color.Black,
     secondary = CandleOrangeDim,
+    primaryContainer = CandleOrange.copy(alpha = 0.16f),
+    onPrimaryContainer = CandleOrange,
     background = DarkBase,
     onBackground = Color(0xFFF2F2F2),
     surface = DarkCard,
     onSurface = Color(0xFFF2F2F2),
     surfaceVariant = DarkCard2,
-    onSurfaceVariant = Color(0xFFA6A6AC),
-    outline = Color(0xFF2E2E31),
+    // 次级文字提亮：暗色底上保证正文级次要信息达到 WCAG AA（约 4.6:1）
+    onSurfaceVariant = Color(0xFFBBBBC2),
+    outline = Color(0xFF333338),
     error = ShardRed
 )
 

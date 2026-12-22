@@ -73,19 +73,25 @@ import com.example.sky1111.data.DailyTask
 import com.example.sky1111.data.Report
 import com.example.sky1111.data.SeasonInfo
 import com.example.sky1111.data.ShardTime
+import com.example.sky1111.data.ShardAlgorithm
 import com.example.sky1111.data.ShardType
+import com.example.sky1111.data.dayNumber
+import com.example.sky1111.data.daysLeft
 import com.example.sky1111.data.statusText
+import com.example.sky1111.ui.components.EmptyStateCard
+import com.example.sky1111.ui.components.LabelChip
+import com.example.sky1111.ui.components.LoadingCard
 import com.example.sky1111.ui.components.SectionCard
 import com.example.sky1111.ui.components.SectionTitle
 import com.example.sky1111.ui.components.SourceLine
 import com.example.sky1111.ui.components.TopBar
+import com.example.sky1111.ui.components.formatFetchedAt
 import com.example.sky1111.ui.components.humanizeMinutes
 import com.example.sky1111.ui.components.parseHm
 import com.example.sky1111.ui.components.pressClickable
 import com.example.sky1111.ui.components.rememberNow
 import com.example.sky1111.ui.components.rememberReduceMotion
 import com.example.sky1111.ui.components.rememberStaggerEntrance
-import com.example.sky1111.ui.theme.CandleOrange
 import com.example.sky1111.ui.theme.ShardBlack
 import com.example.sky1111.ui.theme.ShardNone
 import com.example.sky1111.ui.theme.ShardRed
@@ -119,16 +125,17 @@ fun TodayScreen(state: AppState) {
 
     Column(modifier = Modifier.fillMaxSize().background(com.example.sky1111.ui.theme.pageBackgroundBrush())) {
         TopBar(
-            updateTime = report.fetchedAt.take(16).replace('T', ' '),
+            updateTime = formatFetchedAt(report.fetchedAt),
             refreshing = state.refreshing || state.syncing,
             onRefresh = { state.refresh() },
+            active = state.isForeground,
             trailing = {
                 if (hasReport) {
-                    IconButton(onClick = { shareReport(context, buildShareText(report)) }) {
+                    IconButton(onClick = { shareReport(context, buildShareText(report, state.data)) }) {
                         Icon(
                             Icons.Filled.Share,
                             contentDescription = "分享今日速报",
-                            tint = CandleOrange,
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(21.dp)
                         )
                     }
@@ -162,6 +169,7 @@ fun TodayScreen(state: AppState) {
                         empty = state.loaded && !hasReport,
                         season = state.data.season,
                         listState = listState,
+                        active = state.isForeground,
                         modifier = Modifier.animateItem().then(enter(0))
                     )
                 }
@@ -170,6 +178,7 @@ fun TodayScreen(state: AppState) {
                     item(key = "ann") {
                         AnnouncementTicker(
                             title = unreadAnn.title,
+                            active = state.isForeground,
                             onOpen = { state.currentTab = com.example.sky1111.ui.components.TabDestination.Notifications },
                             onClose = { state.dismissAnnouncement(unreadAnn.title) },
                             modifier = Modifier.animateItem().then(enter(1))
@@ -178,9 +187,14 @@ fun TodayScreen(state: AppState) {
                 }
 
                 when {
-                    !state.loaded -> item(key = "loading") { LoadingCard() }
+                    !state.loaded -> item(key = "loading") { LoadingCard("正在检索今日数据…") }
                     !hasReport -> {
-                        item(key = "empty") { EmptyStateCard() }
+                        item(key = "empty") {
+                            EmptyStateCard(
+                                title = "今天没有检索到数据",
+                                subtitle = "各数据源都没有取到今日速报。下拉刷新重试；每个源的成功/失败原因见「通知 › 检索状态」。"
+                            )
+                        }
                         item(key = "footer-empty") { FooterNote(stale = false, fetchedAt = "") }
                     }
                     else -> {
@@ -189,8 +203,10 @@ fun TodayScreen(state: AppState) {
                             ShardConclusionCard(
                                 type = report.shardType,
                                 place = report.shardPlace,
+                                placeGuessed = report.shardPlaceGuessed,
                                 times = report.shardTimes,
                                 stale = stale,
+                                active = state.isForeground,
                                 modifier = Modifier.animateItem().then(enter(2))
                             )
                         }
@@ -203,7 +219,10 @@ fun TodayScreen(state: AppState) {
                                 reportDate = reportDate,
                                 done = state.doneTasks,
                                 onToggle = { state.toggleTaskDone(it) },
-                                onOpen = { index -> state.showDetail(AppState.Detail.Task(index)) },
+                                onOpen = { index ->
+                                    val name = report.tasks.getOrNull(index)?.name ?: return@TasksCard
+                                    state.showDetail(AppState.Detail.Task(state.taskKey(name)))
+                                },
                                 modifier = Modifier.animateItem().then(enter(3))
                             )
                         }
@@ -217,6 +236,7 @@ fun TodayScreen(state: AppState) {
                                 CandleTile(
                                     label = "季节蜡烛",
                                     values = if (report.seasonCandleMap.isBlank()) emptyList() else listOf(report.seasonCandleMap),
+                                    guessed = report.seasonMapGuessed,
                                     modifier = Modifier.weight(1f)
                                 )
                                 CandleTile(
@@ -269,6 +289,7 @@ private fun HeroCard(
     empty: Boolean,
     season: SeasonInfo?,
     listState: LazyListState,
+    active: Boolean,
     modifier: Modifier = Modifier
 ) {
     val reduce = rememberReduceMotion()
@@ -292,6 +313,7 @@ private fun HeroCard(
         HeaderArt(
             date = reportDate,
             reduceMotion = reduce,
+            active = active,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -381,7 +403,7 @@ private fun HeroCard(
             Spacer(Modifier.height(4.dp))
             Text(
                 text = when {
-                    stale -> "今日速报尚未发布，显示的是已保存的速报"
+                    stale -> "今日速报尚未更新，显示的是已保存的速报"
                     empty -> "暂时没有检索到今日速报"
                     else -> "打开扫一眼，今天要做什么"
                 },
@@ -415,7 +437,7 @@ private fun StaleBanner(reportDate: LocalDate) {
             .padding(12.dp)
     ) {
         Text(
-            text = "今日任务还没检索到，显示 ${reportDate.monthValue}月${reportDate.dayOfMonth}日速报 · 下拉可重试",
+            text = "今日速报尚未更新，显示 ${reportDate.monthValue}月${reportDate.dayOfMonth}日速报 · 下拉可重试",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.error,
             fontWeight = FontWeight.Medium
@@ -424,13 +446,14 @@ private fun StaleBanner(reportDate: LocalDate) {
 }
 
 @Composable
-private fun AnnouncementTicker(title: String, onOpen: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
+private fun AnnouncementTicker(title: String, active: Boolean, onOpen: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    val primary = MaterialTheme.colorScheme.primary
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(CandleOrange.copy(alpha = 0.10f))
-            .border(1.dp, CandleOrange.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
+            .background(primary.copy(alpha = 0.10f))
+            .border(1.dp, primary.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
             .clickable(onClick = onOpen)
             .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -442,10 +465,11 @@ private fun AnnouncementTicker(title: String, onOpen: () -> Unit, onClose: () ->
             label = "annDot"
         )
         val reduceAnn = rememberReduceMotion()
+        val dotAlpha = if (reduceAnn || !active) 1f else breathe
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .background(CandleOrange)
+                .clip(RoundedCornerShape(8.dp))
+                .background(primary)
                 .padding(horizontal = 6.dp, vertical = 2.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -453,10 +477,10 @@ private fun AnnouncementTicker(title: String, onOpen: () -> Unit, onClose: () ->
                     Modifier
                         .size(5.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = if (reduceAnn) 1f else breathe))
+                        .background(Color.White.copy(alpha = dotAlpha))
                 )
                 Spacer(Modifier.width(4.dp))
-                Text("新公告", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                Text("新公告", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
         Spacer(Modifier.width(8.dp))
@@ -495,8 +519,10 @@ private fun toSessions(times: List<ShardTime>): List<Session> = times.mapNotNull
 private fun ShardConclusionCard(
     type: ShardType,
     place: String,
+    placeGuessed: Boolean,
     times: List<ShardTime>,
     stale: Boolean,
+    active: Boolean,
     modifier: Modifier = Modifier
 ) {
     if (type == ShardType.NONE) {
@@ -520,7 +546,7 @@ private fun ShardConclusionCard(
 
     val color = if (type == ShardType.RED) ShardRed else ShardBlack
     val name = if (type == ShardType.RED) "红石" else "黑石"
-    val now by rememberNow(1000)
+    val now by rememberNow(30_000)
     val nowT = now.toLocalTime()
     val sessions = toSessions(times)
 
@@ -533,28 +559,34 @@ private fun ShardConclusionCard(
         else -> "今日场次已全部结束"
     }
 
-    // 进行中时左侧色条呼吸
+    // 进行中时左侧色条呼吸；后台或减少动效时静止
     val pulse by rememberInfiniteTransition(label = "shardPulse").animateFloat(
         initialValue = 1f,
         targetValue = 0.45f,
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
         label = "pulseAlpha"
     )
+    val barAlpha = if (rememberReduceMotion() || !active) 1f else pulse
 
     SectionCard(modifier = modifier, featured = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
                     .size(width = 6.dp, height = 40.dp)
-                    .graphicsLayer { alpha = if (ongoingIdx >= 0 && !stale) pulse else 1f }
+                    .graphicsLayer { alpha = if (ongoingIdx >= 0 && !stale) barAlpha else 1f }
                     .clip(RoundedCornerShape(3.dp))
                     .background(color)
             )
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
+                val placeLabel = when {
+                    place.isBlank() -> ""
+                    placeGuessed -> " · $place（预测）"
+                    else -> " · $place"
+                }
                 Text(
-                    text = "今日$name" + if (place.isNotBlank()) " · $place" else "",
-                    fontSize = 18.sp,
+                    text = "今日$name$placeLabel",
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -604,9 +636,10 @@ private fun ShardConclusionCard(
 /** state: 0 未开始 / 1 下一场 / 2 进行中 / 3 已结束 */
 @Composable
 private fun SessionChip(text: String, state: Int, accent: Color, modifier: Modifier = Modifier) {
+    val primary = MaterialTheme.colorScheme.primary
     val bg = when (state) {
         2 -> accent
-        1 -> CandleOrange.copy(alpha = 0.16f)
+        1 -> primary.copy(alpha = 0.16f)
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
     val label = when (state) {
@@ -617,7 +650,7 @@ private fun SessionChip(text: String, state: Int, accent: Color, modifier: Modif
     }
     val labelColor = when (state) {
         2 -> Color.White
-        1 -> CandleOrange
+        1 -> primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Box(
@@ -640,7 +673,7 @@ private fun SessionChip(text: String, state: Int, accent: Color, modifier: Modif
             Spacer(Modifier.height(2.dp))
             Text(
                 label,
-                fontSize = 9.sp,
+                fontSize = 11.sp,
                 color = labelColor,
                 fontWeight = if (state == 1 || state == 2) FontWeight.Bold else FontWeight.Normal
             )
@@ -661,6 +694,7 @@ private fun TasksCard(
     modifier: Modifier = Modifier
 ) {
     val doneCount = tasks.indices.count { it in done }
+    val primary = MaterialTheme.colorScheme.primary
     SectionCard(modifier = modifier) {
         SectionTitle(
             text = if (stale) "${reportDate.monthValue}月${reportDate.dayOfMonth}日任务" else "今日任务",
@@ -671,7 +705,7 @@ private fun TasksCard(
                             progress = { doneCount.toFloat() / tasks.size },
                             modifier = Modifier.size(22.dp),
                             strokeWidth = 2.5.dp,
-                            color = CandleOrange,
+                            color = primary,
                             trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
                         )
                     }
@@ -684,7 +718,7 @@ private fun TasksCard(
                         else -> "${tasks.size} 项"
                     },
                     fontSize = 12.sp,
-                    color = if (doneCount > 0) CandleOrange else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (doneCount > 0) primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = if (doneCount > 0) FontWeight.Bold else FontWeight.Normal
                 )
             }
@@ -718,8 +752,9 @@ private fun TaskRow(
 ) {
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val reduce = rememberReduceMotion()
+    val primary = MaterialTheme.colorScheme.primary
     val markBg by androidx.compose.animation.animateColorAsState(
-        targetValue = if (done) CandleOrange else CandleOrange.copy(alpha = 0.16f),
+        targetValue = if (done) primary else primary.copy(alpha = 0.16f),
         animationSpec = tween(if (reduce) 0 else 180),
         label = "taskMarkBg"
     )
@@ -752,7 +787,7 @@ private fun TaskRow(
                     modifier = Modifier.size(18.dp)
                 )
             } else {
-                Text("${index + 1}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = CandleOrange)
+                Text("${index + 1}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primary)
             }
         }
         Spacer(Modifier.width(11.dp))
@@ -794,26 +829,15 @@ private fun TaskRow(
 @Composable
 private fun MapChip(text: String) {
     val concrete = text.isNotBlank() && text != "任意地图"
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (concrete) CandleOrange.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 6.dp, vertical = 2.dp)
-    ) {
-        Text(
-            text = text.ifBlank { "任意地图" },
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium,
-            color = if (concrete) CandleOrange else MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
+    LabelChip(text.ifBlank { "任意地图" }, active = concrete)
 }
 
 // ---------------- 蜡烛 ----------------
 
 @Composable
-private fun CandleTile(label: String, values: List<String>, modifier: Modifier = Modifier) {
+private fun CandleTile(label: String, values: List<String>, guessed: Boolean = false, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(20.dp)
+    val primary = MaterialTheme.colorScheme.primary
     val hasValue = values.isNotEmpty()
     Column(
         modifier = modifier
@@ -821,12 +845,12 @@ private fun CandleTile(label: String, values: List<String>, modifier: Modifier =
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        CandleOrange.copy(alpha = if (hasValue) 0.10f else 0.03f),
+                        primary.copy(alpha = if (hasValue) 0.10f else 0.03f),
                         MaterialTheme.colorScheme.surface
                     )
                 )
             )
-            .border(1.dp, CandleOrange.copy(alpha = if (hasValue) 0.28f else 0.12f), shape)
+            .border(1.dp, primary.copy(alpha = if (hasValue) 0.28f else 0.12f), shape)
             .padding(horizontal = 14.dp, vertical = 13.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -836,16 +860,20 @@ private fun CandleTile(label: String, values: List<String>, modifier: Modifier =
             )
             Spacer(Modifier.width(6.dp))
             Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (guessed) {
+                Spacer(Modifier.width(4.dp))
+                Text("预测", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         Spacer(Modifier.height(10.dp))
         if (!hasValue) {
-            Text("暂无", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("暂无", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             Text(
                 text = values.joinToString(" · "),
                 fontSize = if (values.size == 1) 22.sp else 17.sp,
                 fontWeight = FontWeight.Bold,
-                color = CandleOrange,
+                color = primary,
                 lineHeight = 27.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -890,8 +918,9 @@ private fun ReminderCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReminderBlock(r: DailyReminder) {
-    val now by rememberNow(1000)
+    val now by rememberNow(30_000)
     val nowT = now.toLocalTime()
+    val primary = MaterialTheme.colorScheme.primary
     val parsed = r.times.mapNotNull { tm -> parseHm(tm)?.let { tm to it } }.sortedBy { it.second }
     val next = parsed.firstOrNull { nowT.isBefore(it.second) }
     val justStarted = parsed.lastOrNull { !nowT.isBefore(it.second) && Duration.between(it.second, nowT).toMinutes() < 20 }
@@ -901,14 +930,7 @@ private fun ReminderBlock(r: DailyReminder) {
             Text(r.title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
             if (r.location.isNotBlank()) {
                 Spacer(Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(CandleOrange.copy(alpha = 0.14f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(r.location, fontSize = 10.sp, color = CandleOrange, fontWeight = FontWeight.Medium)
-                }
+                LabelChip(r.location, active = true)
             }
         }
         if (r.description.isNotBlank()) {
@@ -925,7 +947,7 @@ private fun ReminderBlock(r: DailyReminder) {
             },
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
-            color = if (next != null || justStarted != null) CandleOrange else MaterialTheme.colorScheme.onSurfaceVariant
+            color = if (next != null || justStarted != null) primary else MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.height(8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -934,8 +956,8 @@ private fun ReminderBlock(r: DailyReminder) {
                 val past = nowT.isAfter(t) && !isNext
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(if (isNext) CandleOrange else MaterialTheme.colorScheme.surface)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isNext) primary else MaterialTheme.colorScheme.surface)
                         .alpha(if (past) 0.45f else 1f)
                         .padding(horizontal = 9.dp, vertical = 5.dp)
                 ) {
@@ -954,35 +976,6 @@ private fun ReminderBlock(r: DailyReminder) {
 // ---------------- 加载 / 空状态 / 页脚 ----------------
 
 @Composable
-private fun LoadingCard() {
-    SectionCard(tonal = true) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                strokeWidth = 2.dp,
-                color = CandleOrange
-            )
-            Spacer(Modifier.width(10.dp))
-            Text("正在检索今日数据…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
-private fun EmptyStateCard() {
-    SectionCard {
-        Text("今天没有检索到数据", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "各数据源都没有取到今日速报。下拉刷新重试；每个源的成功/失败原因见「通知 › 检索状态」。",
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            lineHeight = 19.sp
-        )
-    }
-}
-
-@Composable
 private fun FooterNote(stale: Boolean, fetchedAt: String) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -991,7 +984,7 @@ private fun FooterNote(stale: Boolean, fetchedAt: String) {
         // 过期状态标注④：页脚（与免责声明同时保留，不互相替代）
         if (stale) {
             Text(
-                text = "今日速报还没发布，显示的是已保存的速报 · 上次更新 ${fetchedAt.take(16).replace('T', ' ')}",
+                text = "今日速报尚未更新，显示的是已保存的速报 · 上次更新 ${formatFetchedAt(fetchedAt)}",
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.error,
                 textAlign = TextAlign.Center,
@@ -1012,9 +1005,10 @@ private fun FooterNote(stale: Boolean, fetchedAt: String) {
 // ---------------- 分享今日速报 ----------------
 
 /** 拼一段可直接发到群里的纯文本速报（只放今日真实内容，没有的项不写） */
-private fun buildShareText(report: Report): String {
+private fun buildShareText(report: Report, data: com.example.sky1111.data.AppData): String {
     val d = runCatching { LocalDate.parse(report.date) }.getOrNull()
     val weekday = d?.dayOfWeek?.getDisplayName(TextStyle.SHORT, Locale.CHINESE).orEmpty()
+    val today = ShardAlgorithm.today()
     val sb = StringBuilder()
     sb.append("【光遇每日速报】").append(report.date)
     if (weekday.isNotBlank()) sb.append(" ").append(weekday)
@@ -1024,7 +1018,11 @@ private fun buildShareText(report: Report): String {
         ShardType.NONE -> sb.append("碎石：今日无碎石\n")
         else -> {
             val name = if (report.shardType == ShardType.RED) "红石" else "黑石"
-            val place = if (report.shardPlace.isNotBlank()) " · ${report.shardPlace}" else ""
+            val place = when {
+                report.shardPlace.isBlank() -> ""
+                report.shardPlaceGuessed -> " · ${report.shardPlace}（预测）"
+                else -> " · ${report.shardPlace}"
+            }
             val times = report.shardTimes.joinToString("、") { "${it.start}–${it.end}" }
             sb.append("碎石：").append(name).append(place)
             if (times.isNotBlank()) sb.append("（").append(times).append("）")
@@ -1039,7 +1037,8 @@ private fun buildShareText(report: Report): String {
             sb.append("\n")
         }
     }
-    if (report.seasonCandleMap.isNotBlank()) sb.append("季节蜡烛：").append(report.seasonCandleMap).append("\n")
+    if (report.seasonCandleMap.isNotBlank()) sb.append("季节蜡烛：").append(report.seasonCandleMap)
+        .append(if (report.seasonMapGuessed) "（预测）" else "").append("\n")
     if (report.bigCandleMaps.isNotEmpty()) sb.append("大蜡烛：").append(report.bigCandleMaps.joinToString("、")).append("\n")
     report.reminders.forEach { r ->
         val times = r.times.take(2).joinToString(" ")
@@ -1047,9 +1046,45 @@ private fun buildShareText(report: Report): String {
         if (times.isNotBlank()) sb.append(" ").append(times).append(if (r.times.size > 2) " 等" else "")
         sb.append("\n")
     }
+    // 当前进行中的活动（与活动页同口径：起止日期覆盖今天）
+    data.schedule.forEach { s ->
+        val a = runCatching { LocalDate.parse(s.startAt.take(10)) }.getOrNull() ?: return@forEach
+        val b = runCatching { LocalDate.parse(s.endAt.take(10)) }.getOrNull() ?: return@forEach
+        if (!today.isBefore(a) && !today.isAfter(b)) {
+            sb.append("活动：").append(s.title)
+            sb.append("（").append(scheduleRange(s.startAt, s.endAt)).append("）\n")
+        }
+    }
+    // 当前进行中的复刻
+    data.traveling.forEach { sp ->
+        val a = runCatching { LocalDate.parse(sp.startAt.take(10)) }.getOrNull() ?: return@forEach
+        val b = runCatching { LocalDate.parse(sp.endAt.take(10)) }.getOrNull() ?: return@forEach
+        if (!today.isBefore(a) && !today.isAfter(b)) {
+            sb.append("复刻：").append(sp.ancestor.ifBlank { "先祖身份待公布" })
+            sb.append("（").append(sp.startAt.take(10).replace('-', '.')).append(" – ")
+            sb.append(sp.endAt.take(10).replace('-', '.')).append("）\n")
+        }
+    }
+    data.season?.let { s ->
+        val a = runCatching { LocalDate.parse(s.startDate) }.getOrNull() ?: return@let
+        val b = runCatching { LocalDate.parse(s.endDate) }.getOrNull() ?: return@let
+        if (!today.isBefore(a) && !today.isAfter(b)) {
+            sb.append("季节：").append(s.name)
+            sb.append("（第 ").append(s.dayNumber(today)).append(" 天 / 剩 ").append(s.daysLeft(today)).append(" 天）\n")
+        }
+    }
     if (report.sourceName.isNotBlank()) sb.append("数据：").append(report.sourceName).append("\n")
     sb.append("— 来自「光遇每日小助手」（非官方玩家工具）")
     return sb.toString()
+}
+
+/** 活动起止日期简式："2026.12.22 – 2026.12.28"；解析失败原样取前 10 位 */
+private fun scheduleRange(startAt: String, endAt: String): String {
+    fun f(s: String): String {
+        val p = runCatching { LocalDate.parse(s.take(10)) }.getOrNull() ?: return s.take(10)
+        return "${p.year}.${p.monthValue.toString().padStart(2, '0')}.${p.dayOfMonth.toString().padStart(2, '0')}"
+    }
+    return "${f(startAt)} – ${f(endAt)}"
 }
 
 private fun shareReport(context: Context, text: String) {

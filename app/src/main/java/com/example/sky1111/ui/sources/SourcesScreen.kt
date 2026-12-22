@@ -50,7 +50,6 @@ import com.example.sky1111.ui.components.FullWidthSheet
 import com.example.sky1111.ui.components.SectionCard
 import com.example.sky1111.ui.components.SectionTitle
 import com.example.sky1111.ui.components.SourceStatusRow
-import com.example.sky1111.ui.theme.CandleOrange
 import com.example.sky1111.ui.theme.pageBackgroundBrush
 
 /**
@@ -89,7 +88,7 @@ fun SourcesScreen(state: AppState, onBack: () -> Unit) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         "检索源",
-                        fontSize = 17.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -169,7 +168,7 @@ fun SourcesScreen(state: AppState, onBack: () -> Unit) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(CandleOrange.copy(alpha = 0.12f))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
                             .clickable { showAdd = true }
                             .padding(vertical = 11.dp),
                         contentAlignment = Alignment.Center
@@ -178,7 +177,7 @@ fun SourcesScreen(state: AppState, onBack: () -> Unit) {
                             "＋ 添加数据源",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
-                            color = CandleOrange
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -188,7 +187,7 @@ fun SourcesScreen(state: AppState, onBack: () -> Unit) {
                     "订阅格式（字段均可缺省）：\n" +
                         "{\"date\":\"2026-12-22\",\"bigCandleMaps\":[\"暮土\"],\"seasonCandleMap\":\"霞谷\",\"notes\":[\"免费魔法：光能药剂\"]}\n" +
                         "date 不是今天时不生效；只接受 http/https 地址。数据只存本机，不上传；源的内容由你自己确认有权使用。",
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 16.sp
                 )
@@ -223,7 +222,7 @@ private fun AddSourceSheet(onCancel: () -> Unit, onSave: (String, String) -> Uni
 
     Text(
         "添加数据源",
-        fontSize = 18.sp,
+        fontSize = 20.sp,
         fontWeight = FontWeight.Bold,
         color = MaterialTheme.colorScheme.onSurface
     )
@@ -261,7 +260,7 @@ private fun AddSourceSheet(onCancel: () -> Unit, onSave: (String, String) -> Uni
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
-                .background(CandleOrange)
+                .background(MaterialTheme.colorScheme.primary)
                 .clickable {
                     val u = normalize(url)
                     when {
@@ -299,7 +298,7 @@ private fun UserSourceRow(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     "用户订阅",
-                    fontSize = 9.sp,
+                    fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
@@ -310,7 +309,7 @@ private fun UserSourceRow(
             Spacer(Modifier.height(2.dp))
             Text(
                 source.url,
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 15.sp,
                 maxLines = 2,

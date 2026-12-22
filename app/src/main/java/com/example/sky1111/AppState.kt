@@ -100,6 +100,14 @@ class AppState(
     var checkingUpdate by mutableStateOf(false)
         private set
 
+    /** App 是否在前台（ON_RESUME/ON_PAUSE 驱动）；后台时暂停常驻呼吸动效，减少重绘耗电 */
+    private var _foreground by mutableStateOf(true)
+    val isForeground: Boolean get() = _foreground
+
+    fun setForeground(foreground: Boolean) {
+        _foreground = foreground
+    }
+
     fun checkUpdate() {
         if (checkingUpdate) return
         checkingUpdate = true
@@ -111,10 +119,14 @@ class AppState(
     }
 
     sealed class Detail {
-        data class Task(val index: Int) : Detail()
-        data class Announcement(val index: Int) : Detail()
-        data class Schedule(val index: Int) : Detail()
-        data class Traveling(val index: Int) : Detail()
+        /** 任务稳定键：归一后的任务文本；下标仅用于回显，刷新重排不影响定位 */
+        data class Task(val key: String) : Detail()
+        /** 公告稳定键：标题 + 发布时间 */
+        data class Announcement(val key: String) : Detail()
+        /** 活动稳定键：标题 + 起止日期 */
+        data class Schedule(val key: String) : Detail()
+        /** 复刻稳定键：先祖名 + 起止日期 */
+        data class Traveling(val key: String) : Detail()
     }
 
     /** 上次发起检索的本机时间（用于回前台时判断要不要自动刷新） */
@@ -185,7 +197,7 @@ class AppState(
      * 任务文本归一为稳定标识：去掉首尾空白、压缩内部空白、统一全角空格与常见标点差异，
      * 避免源里多一个空格 / 换行导致同一天已勾的任务匹配不上。
      */
-    private fun taskKey(name: String): String =
+    fun taskKey(name: String): String =
         name.replace("\u3000", " ").replace(Regex("\\s+"), " ").trim()
 
     /** 已勾选任务的稳定标识：按归一后的任务文本存，刷新后任务顺序/来源变化也不会勾错位或丢勾 */
@@ -200,13 +212,17 @@ class AppState(
                 localPrefs.getStringSet("done_$date", emptySet())?.toSet() ?: emptySet()
             }.getOrDefault(emptySet())
         }
-        // 兼容旧版按下标存的记录（纯数字）：等任务列表可用时再迁移成任务文本写回，避免此刻列表为空把勾选弄丢
+        // 兼容旧版按下标存的记录（纯数字）：任务列表可用时映射成任务文本；
+        // 无论列表是否为空，都把无法映射的旧下标键清出存储，避免 Prefs 残留垃圾。
         val legacyIdx = doneNames.mapNotNull { it.toIntOrNull() }
-        if (legacyIdx.isNotEmpty() && tasks.isNotEmpty() && date.isNotEmpty()) {
-            val migrated: Set<String> = doneNames.filter { it.toIntOrNull() == null }.toSet() +
+        if (legacyIdx.isNotEmpty() && date.isNotEmpty()) {
+            val textKeys = doneNames.filter { it.toIntOrNull() == null }.toMutableSet()
+            if (tasks.isNotEmpty()) {
                 legacyIdx.mapNotNull { tasks.getOrNull(it)?.let { t -> taskKey(t.name) } }
-            doneNames = migrated
-            runCatching { localPrefs.edit().putStringSet("done_$date", migrated).apply() }
+                    .forEach { textKeys.add(it) }
+            }
+            doneNames = textKeys
+            runCatching { localPrefs.edit().putStringSet("done_$date", textKeys).apply() }
         }
         doneTasks = tasks.mapIndexedNotNull { i, t -> if (taskKey(t.name) in doneNames) i else null }.toSet()
     }
@@ -401,12 +417,13 @@ class AppState(
         notice = RefreshNotice.None
     }
 
-    fun markAnnouncementRead(index: Int) {
-        if (index !in data.announcements.indices) return
+    fun markAnnouncementRead(title: String, publishedAt: String) {
+        val idx = data.announcements.indexOfFirst { it.title == title && it.publishedAt == publishedAt }
+        if (idx < 0) return
         val list = data.announcements.toMutableList()
-        val item = list[index]
+        val item = list[idx]
         if (!item.seen) {
-            list[index] = item.copy(seen = true)
+            list[idx] = item.copy(seen = true)
             putData(data.copy(announcements = list))
             unreadCount = list.count { !it.seen }
             persist()

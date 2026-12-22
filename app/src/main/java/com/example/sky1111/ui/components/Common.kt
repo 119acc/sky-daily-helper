@@ -4,6 +4,7 @@ import android.content.Context
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -47,12 +48,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -80,6 +86,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -155,11 +165,13 @@ enum class TabDestination(val label: String, val icon: ImageVector) {
 fun GlassBottomBar(
     current: TabDestination,
     unreadCount: Int,
+    active: Boolean = true,
     onSelect: (TabDestination) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val reduce = rememberReduceMotion()
     val barColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+    val primary = MaterialTheme.colorScheme.primary
     val shape = RoundedCornerShape(32.dp)
 
     BoxWithConstraints(
@@ -202,7 +214,7 @@ fun GlassBottomBar(
                 .clip(RoundedCornerShape(23.dp))
                 .background(
                     Brush.verticalGradient(
-                        listOf(CandleOrange.copy(alpha = 0.20f), CandleOrange.copy(alpha = 0.10f))
+                        listOf(primary.copy(alpha = 0.20f), primary.copy(alpha = 0.10f))
                     )
                 )
         )
@@ -217,6 +229,7 @@ fun GlassBottomBar(
                 BottomTabItem(
                     tab = tab,
                     selected = tab == current,
+                    active = active,
                     unread = if (tab == TabDestination.Notifications) unreadCount else 0,
                     onClick = { onSelect(tab) }
                 )
@@ -229,12 +242,13 @@ fun GlassBottomBar(
 private fun RowScope.BottomTabItem(
     tab: TabDestination,
     selected: Boolean,
+    active: Boolean,
     unread: Int,
     onClick: () -> Unit
 ) {
     val reduce = rememberReduceMotion()
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val color = if (selected) CandleOrange else MaterialTheme.colorScheme.onSurfaceVariant
+    val color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     val iconScale by animateFloatAsState(
         targetValue = if (selected) 1.1f else 1f,
         animationSpec = if (reduce) tween(0) else spring(dampingRatio = 0.5f, stiffness = 500f),
@@ -266,27 +280,28 @@ private fun RowScope.BottomTabItem(
                     }
             )
             if (unread > 0) {
-                // 未读脉冲：小范围呼吸，抓眼但不喧宾夺主；减少动效时静止
+                // 未读脉冲：小范围呼吸，抓眼但不喧宾夺主；减少动效或后台时静止
                 val pulse by rememberInfiniteTransition(label = "unreadPulse").animateFloat(
                     initialValue = 1f,
                     targetValue = 1.14f,
                     animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse),
                     label = "unreadScale"
                 )
-                val badgeScale = if (reduce) 1f else pulse
+                val badgeScale = if (reduce || !active) 1f else pulse
                 Box(
                     modifier = Modifier
                         .offset(x = 12.dp, y = (-4).dp)
                         .size(16.dp)
                         .graphicsLayer { scaleX = badgeScale; scaleY = badgeScale }
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.error),
+                        .background(MaterialTheme.colorScheme.error)
+                        .semantics { contentDescription = "未读 ${if (unread > 9) "9+" else unread} 条" },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = if (unread > 9) "9+" else unread.toString(),
                         color = Color.White,
-                        fontSize = 9.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -302,17 +317,18 @@ private fun RowScope.BottomTabItem(
     }
 }
 
-/** 品牌烛火标：一小簇带光晕的烛焰，自绘、不依赖素材 */
+/** 品牌烛火标：一小簇带光晕的烛焰，自绘、不依赖素材；active=false 时静止不呼吸 */
 @Composable
-fun CandleMark(modifier: Modifier = Modifier, animate: Boolean = true) {
+fun CandleMark(modifier: Modifier = Modifier, animate: Boolean = true, active: Boolean = true) {
     val reduce = rememberReduceMotion()
+    val running = animate && !reduce && active
     val flicker by rememberInfiniteTransition(label = "candleFlicker").animateFloat(
         initialValue = 0.94f,
         targetValue = 1.06f,
         animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Reverse),
         label = "candleScale"
     )
-    val s = if (animate && !reduce) flicker else 1f
+    val s = if (running) flicker else 1f
     Canvas(modifier = modifier.graphicsLayer { scaleX = s; scaleY = s }) {
         val w = size.width
         val h = size.height
@@ -345,9 +361,11 @@ fun TopBar(
     updateTime: String,
     refreshing: Boolean,
     onRefresh: () -> Unit,
+    active: Boolean = true,
     trailing: (@Composable RowScope.() -> Unit)? = null
 ) {
     val reduce = rememberReduceMotion()
+    val primary = MaterialTheme.colorScheme.primary
     val spin by rememberInfiniteTransition(label = "refreshSpin").animateFloat(
         initialValue = 0f,
         targetValue = 360f,
@@ -361,12 +379,12 @@ fun TopBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            CandleMark(modifier = Modifier.size(30.dp))
+            CandleMark(modifier = Modifier.size(30.dp), active = active)
             Spacer(Modifier.width(9.dp))
             Column {
                 Text(
                     text = "光遇每日小助手",
-                    fontSize = 19.sp,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onBackground
                 )
@@ -377,7 +395,7 @@ fun TopBar(
                         else -> "数据截至 $updateTime"
                     },
                     fontSize = 11.sp,
-                    color = if (refreshing) CandleOrange else MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (refreshing) primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -386,7 +404,7 @@ fun TopBar(
             Icon(
                 Icons.Filled.Refresh,
                 contentDescription = "刷新",
-                tint = CandleOrange,
+                tint = primary,
                 modifier = Modifier
                     .size(22.dp)
                     .graphicsLayer { rotationZ = if (refreshing && !reduce) spin else 0f }
@@ -409,6 +427,7 @@ fun SectionCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val reduce = rememberReduceMotion()
+    val primary = MaterialTheme.colorScheme.primary
     val shape = RoundedCornerShape(20.dp)
     if (featured) {
         Card(
@@ -423,7 +442,7 @@ fun SectionCard(
                 ),
             shape = shape,
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, CandleOrange.copy(alpha = 0.42f))
+            border = BorderStroke(1.dp, primary.copy(alpha = 0.42f))
         ) {
             Box {
                 // 顶部暖色微光：从左上角扩散的极淡烛光，让主卡区别于普通卡
@@ -466,6 +485,7 @@ fun SectionTitle(
     onTrailingClick: (() -> Unit)? = null,
     trailingContent: (@Composable RowScope.() -> Unit)? = null
 ) {
+    val primary = MaterialTheme.colorScheme.primary
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -476,7 +496,7 @@ fun SectionTitle(
                 modifier = Modifier
                     .size(width = 3.dp, height = 15.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(CandleOrange)
+                    .background(primary)
             )
             Spacer(Modifier.width(8.dp))
             Text(text, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
@@ -488,12 +508,12 @@ fun SectionTitle(
                 Text(
                     text = trailing,
                     fontSize = 12.sp,
-                    color = CandleOrange,
+                    color = primary,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onTrailingClick)
-                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
                 )
             } else {
                 Text(text = trailing, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -506,25 +526,31 @@ fun SectionTitle(
 @Composable
 fun NoticeCapsule(notice: RefreshNotice) {
     if (notice == RefreshNotice.None) return
-    val (text, bg) = when (notice) {
-        RefreshNotice.Updated -> "速报已更新" to MaterialTheme.colorScheme.primary
-        RefreshNotice.NotPublished -> "今日速报还没发布" to MaterialTheme.colorScheme.tertiary
-        RefreshNotice.Failed -> "刷新没成功，稍后再试" to MaterialTheme.colorScheme.error
-        RefreshNotice.TooSoon -> "刚刚刷新过，稍等几秒再试" to MaterialTheme.colorScheme.secondary
-        RefreshNotice.None -> "" to MaterialTheme.colorScheme.surface
+    val (text, bg, icon) = when (notice) {
+        RefreshNotice.Updated -> Triple("速报已更新", MaterialTheme.colorScheme.primary, Icons.Filled.CheckCircle)
+        RefreshNotice.NotPublished -> Triple("今日速报尚未更新", MaterialTheme.colorScheme.tertiary, Icons.Filled.Schedule)
+        RefreshNotice.Failed -> Triple("刷新未成功，稍后再试", MaterialTheme.colorScheme.error, Icons.Filled.Error)
+        RefreshNotice.TooSoon -> Triple("刚刚刷新过，稍等几秒再试", MaterialTheme.colorScheme.secondary, Icons.Filled.Info)
+        RefreshNotice.None -> Triple("", MaterialTheme.colorScheme.surface, Icons.Filled.Info)
     }
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = bg,
         shadowElevation = 6.dp
     ) {
-        Text(
-            text = text,
-            color = Color.White,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = text,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
     }
 }
 
@@ -643,6 +669,7 @@ fun FullWidthSheet(
 @Composable
 fun ThinProgress(fraction: Float, modifier: Modifier = Modifier) {
     val reduce = rememberReduceMotion()
+    val primary = MaterialTheme.colorScheme.primary
     val target = fraction.coerceIn(0f, 1f)
     val f by animateFloatAsState(
         targetValue = target,
@@ -662,7 +689,7 @@ fun ThinProgress(fraction: Float, modifier: Modifier = Modifier) {
                     .fillMaxWidth(f)
                     .height(7.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(Brush.horizontalGradient(listOf(CandleOrangeDim, CandleOrange)))
+                    .background(Brush.horizontalGradient(listOf(primary.copy(alpha = 0.7f), primary)))
             )
         }
     }
@@ -673,13 +700,14 @@ fun ThinProgress(fraction: Float, modifier: Modifier = Modifier) {
 fun SourceLine(sourceName: String, fetchedAt: String, sourceUrl: String) {
     if (sourceName.isBlank()) return
     val context = LocalContext.current
+    val primary = MaterialTheme.colorScheme.primary
     val canOpen = sourceUrl.startsWith("http")
     Text(
         text = "来源：$sourceName" +
-            if (fetchedAt.isBlank()) "" else " · 抓取于 ${fetchedAt.take(16).replace('T', ' ')}" +
+            if (fetchedAt.isBlank()) "" else " · 抓取于 ${formatFetchedAt(fetchedAt)}" +
             if (canOpen) "  · 查看原文 ›" else "",
         fontSize = 11.sp,
-        color = if (canOpen) CandleOrange else MaterialTheme.colorScheme.onSurfaceVariant,
+        color = if (canOpen) primary else MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Start,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
@@ -699,10 +727,84 @@ fun SourceLine(sourceName: String, fetchedAt: String, sourceUrl: String) {
     )
 }
 
+/** 抽屉内来源行：来源名 + 可点原文链接（sourceUrl 非空时）；正文支持长按复制 */
+@Composable
+fun SheetSourceRow(source: String, sourceUrl: String) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val primary = MaterialTheme.colorScheme.primary
+    val canOpen = sourceUrl.startsWith("http")
+    val label = listOf(source, if (canOpen) "查看原文 ›" else "").filter { it.isNotBlank() }.joinToString(" · ")
+    if (label.isBlank()) return
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 18.dp)
+    ) {
+        Text(
+            text = "来源：$label",
+            fontSize = 11.sp,
+            color = if (canOpen) primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            lineHeight = 16.sp,
+            modifier = Modifier
+                .weight(1f)
+                .then(
+                    if (canOpen) Modifier.clickable {
+                        runCatching {
+                            val intent = android.content.Intent(
+                                android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse(sourceUrl)
+                            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                        }
+                    } else Modifier
+                )
+        )
+        if (source.isNotBlank()) {
+            Text(
+                text = "复制",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        clipboard.setText(AnnotatedString(source))
+                    }
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
+/** 抽屉正文：长按复制全文 */
+@Composable
+fun SheetBodyCopyable(text: String) {
+    val clipboard = LocalClipboardManager.current
+    Text(
+        text = text,
+        fontSize = 15.sp,
+        color = MaterialTheme.colorScheme.onSurface,
+        lineHeight = 24.sp,
+        modifier = Modifier
+            .padding(top = 14.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { }
+            .pointerInput(text) {
+                detectTapGestures(
+                    onLongPress = { clipboard.setText(AnnotatedString(text)) }
+                )
+            },
+        maxLines = 40,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
 /** 检索源状态行：圆点（成败）+ 名称 + 类型标签 + 状态描述。通知页与检索源页共用 */
 @Composable
 fun SourceStatusRow(name: String, status: String, kind: String = "") {
     val ok = !status.startsWith("失败") && !status.startsWith("未取到")
+    val primary = MaterialTheme.colorScheme.primary
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp),
         verticalAlignment = Alignment.Top
@@ -712,7 +814,7 @@ fun SourceStatusRow(name: String, status: String, kind: String = "") {
                 .padding(top = 5.dp)
                 .size(6.dp)
                 .clip(CircleShape)
-                .background(if (ok) CandleOrange else ShardRed)
+                .background(if (ok) primary else ShardRed)
         )
         Spacer(Modifier.width(9.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -727,7 +829,7 @@ fun SourceStatusRow(name: String, status: String, kind: String = "") {
                 if (kind.isNotBlank()) {
                     Text(
                         kind,
-                        fontSize = 9.sp,
+                        fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
                             .padding(start = 6.dp)
@@ -739,6 +841,97 @@ fun SourceStatusRow(name: String, status: String, kind: String = "") {
             }
             Spacer(Modifier.height(2.dp))
             Text(status, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 16.sp)
+        }
+    }
+}
+
+/**
+ * 统一开关：轨道色 + 拇指位置带动画，接「减少动效」静止。
+ * 通知页提醒开关、日历筛选开关共用同一套视觉与手感。
+ */
+@Composable
+fun ToggleSwitch(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    val reduce = rememberReduceMotion()
+    val primary = MaterialTheme.colorScheme.primary
+    val track by animateColorAsState(
+        targetValue = if (checked) primary else MaterialTheme.colorScheme.outline,
+        animationSpec = tween(if (reduce) 0 else 160),
+        label = "toggleTrack"
+    )
+    val thumbX by animateDpAsState(
+        targetValue = if (checked) 20.dp else 0.dp,
+        animationSpec = tween(if (reduce) 0 else 160),
+        label = "toggleThumb"
+    )
+    Box(
+        modifier = modifier
+            .size(width = 46.dp, height = 26.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .background(track)
+            .padding(3.dp),
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+    ) {
+        Box(
+            Modifier
+                .offset(x = thumbX)
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(Color.White)
+        )
+    }
+}
+
+/**
+ * 共享标签胶囊：地图 / 类型 / 状态 / 官方 / 地点等小标签统一外观。
+ * active=true 主色浅底 + 主色字；active=false 中性 tonal 底 + 次要字。
+ * outlined=true 额外加一圈描边（筛选类标签用）。
+ */
+@Composable
+fun LabelChip(text: String, active: Boolean = true, outlined: Boolean = false, modifier: Modifier = Modifier) {
+    val primary = MaterialTheme.colorScheme.primary
+    val shape = RoundedCornerShape(8.dp)
+    val bg = if (active) primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant
+    val fg = if (active) primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(bg)
+            .then(if (outlined) Modifier.border(1.dp, if (active) primary.copy(alpha = 0.30f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), shape) else Modifier)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+    ) {
+        Text(
+            text,
+            fontSize = 11.sp,
+            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+            color = fg
+        )
+    }
+}
+
+/** 共享加载占位：各页首次检索时显示，避免直接落到空态 */
+@Composable
+fun LoadingCard(text: String = "正在检索数据…", modifier: Modifier = Modifier) {
+    SectionCard(tonal = true, modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** 共享空态：标题 + 次要说明，居中于卡片内 */
+@Composable
+fun EmptyStateCard(title: String, subtitle: String = "", modifier: Modifier = Modifier) {
+    SectionCard(modifier = modifier) {
+        Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+        if (subtitle.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp)
         }
     }
 }

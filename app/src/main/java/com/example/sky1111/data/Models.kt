@@ -62,7 +62,11 @@ data class Report(
     val sourceName: String,
     val sourceUrl: String,
     val fetchedAt: String,
-    val reminders: List<DailyReminder> = emptyList()
+    val reminders: List<DailyReminder> = emptyList(),
+    /** 地点是否由本地算法轮换补出（源未给真实地点）；仅当次内存有效，不持久化 */
+    val shardPlaceGuessed: Boolean = false,
+    /** 季蜡地图是否由本地算法轮换补出；仅当次内存有效，不持久化 */
+    val seasonMapGuessed: Boolean = false
 )
 
 /** 日程条目 schedule[] */

@@ -54,14 +54,16 @@ fun digestFor(date: LocalDate, data: AppData, today: LocalDate = ShardAlgorithm.
     val tasks = actual?.tasks ?: emptyList()
 
     val event = data.schedule.firstOrNull { s ->
-        val a = runCatching { LocalDate.parse(s.startAt) }.getOrNull() ?: return@firstOrNull false
-        val b = runCatching { LocalDate.parse(s.endAt) }.getOrNull() ?: return@firstOrNull false
+        val a = runCatching { LocalDate.parse(s.startAt.take(10)) }.getOrNull() ?: return@firstOrNull false
+        val b = runCatching { LocalDate.parse(s.endAt.take(10)) }.getOrNull() ?: return@firstOrNull false
         !date.isBefore(a) && !date.isAfter(b)
     }
+    val eventStartDate = event?.startAt?.take(10)
+    val eventEndDate = event?.endAt?.take(10)
     val eventKind = when {
         event == null -> BoundaryKind.NONE
-        date.toString() == event.startAt -> BoundaryKind.START
-        date.toString() == event.endAt -> BoundaryKind.END
+        date.toString() == eventStartDate -> BoundaryKind.START
+        date.toString() == eventEndDate -> BoundaryKind.END
         else -> BoundaryKind.ONGOING
     }
 
