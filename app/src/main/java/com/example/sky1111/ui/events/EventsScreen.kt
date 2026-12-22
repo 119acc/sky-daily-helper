@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -65,6 +66,7 @@ import com.example.sky1111.data.statusText
 import com.example.sky1111.data.totalDays
 import com.example.sky1111.ui.components.SectionCard
 import com.example.sky1111.ui.components.SectionTitle
+import com.example.sky1111.ui.components.RemoteImage
 import com.example.sky1111.ui.components.ThinProgress
 import com.example.sky1111.ui.components.TopBar
 import com.example.sky1111.ui.components.pressClickable
@@ -502,6 +504,17 @@ private fun SpiritCard(
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+        if (sp.imageUrl.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            RemoteImage(
+                url = sp.imageUrl,
+                contentDescription = "官方预告配图",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(12.dp))
             )
         }
         Spacer(Modifier.height(6.dp))

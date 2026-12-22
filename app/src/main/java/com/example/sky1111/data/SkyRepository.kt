@@ -559,7 +559,9 @@ object SkyRepository {
         val best = list.firstOrNull { it.ancestor.isNotBlank() } ?: list.first()
         val note = best.note.ifBlank { list.firstOrNull { it.note.isNotBlank() }?.note.orEmpty() }
         val map = best.map.ifBlank { list.firstOrNull { it.map.isNotBlank() }?.map.orEmpty() }
-        return if (note == best.note && map == best.map) best else best.copy(note = note, map = map)
+        val imageUrl = best.imageUrl.ifBlank { list.firstOrNull { it.imageUrl.isNotBlank() }?.imageUrl.orEmpty() }
+        return if (note == best.note && map == best.map && imageUrl == best.imageUrl) best
+        else best.copy(note = note, map = map, imageUrl = imageUrl)
     }
 
     /** 季节：抓取失败用上次；同一季但季节页抓取失败（先祖/宣传语/任务数为空或更少）时用上次补全 */
@@ -1204,11 +1206,28 @@ object SkyRepository {
                 startAt = "${startDate}T06:00",
                 endAt = "${endDate}T12:00",
                 source = "网易大神官方动态",
-                note = parseOfficialHintNote(all)
+                note = parseOfficialHintNote(all),
+                imageUrl = parseOfficialHintImage(body)
             )
             if (best == null || sp.startAt > best!!.startAt) best = sp
         }
         return best
+    }
+
+    /** 预告动态配图：取 body.media 里第一张图片的真实地址（补全协议，统一 https 避免明文被拦） */
+    private fun parseOfficialHintImage(body: JSONObject): String {
+        val media = body.optJSONArray("media") ?: return ""
+        for (j in 0 until media.length()) {
+            val m = media.optJSONObject(j) ?: continue
+            val mt = m.optString("mimeType")
+            if (mt.isNotEmpty() && !mt.startsWith("image")) continue
+            var u = m.optString("url").trim()
+            if (u.isEmpty()) continue
+            if (u.startsWith("//")) u = "https:$u"
+            if (u.startsWith("http://")) u = "https://" + u.removePrefix("http://")
+            if (u.startsWith("https://")) return u
+        }
+        return ""
     }
 
     /**

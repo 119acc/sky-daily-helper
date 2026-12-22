@@ -130,7 +130,9 @@ data class TravelingSpirit(
     val endAt: String,
     val source: String,
     /** 官方预告里的外观描述（如「红狐面具，热情蹦跳」）；身份公布后仍保留 */
-    val note: String = ""
+    val note: String = "",
+    /** 官方预告配图 URL（网易大神动态 media）；无则为空 */
+    val imageUrl: String = ""
 )
 
 /** 季节先祖（BWIKI 季节页：先祖中文名 / 所在地图 / 物品 / 季卡物品） */

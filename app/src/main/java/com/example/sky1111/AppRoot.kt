@@ -12,10 +12,12 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -25,12 +27,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.sky1111.ui.components.FullWidthSheet
 import com.example.sky1111.ui.components.GlassBottomBar
 import com.example.sky1111.ui.components.NoticeCapsule
+import com.example.sky1111.ui.components.RemoteImage
 import com.example.sky1111.ui.components.TabDestination
 import com.example.sky1111.ui.components.rememberReduceMotion
 import kotlinx.coroutines.delay
@@ -180,6 +184,17 @@ private fun androidx.compose.foundation.layout.ColumnScope.SheetContent(state: A
             }.joinToString("\n")
             if (info.isNotBlank()) SheetBody(info)
             if (sp.note.isNotBlank()) SheetBody("官方预告：${sp.note}")
+            if (sp.imageUrl.isNotBlank()) {
+                RemoteImage(
+                    url = sp.imageUrl,
+                    contentDescription = "官方预告配图",
+                    modifier = Modifier
+                        .padding(top = 10.dp)
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+            }
             if (sp.items.isNotEmpty()) SheetBody("可兑换物品：" + sp.items.joinToString("、"))
             if (sp.items.isEmpty() && sp.ancestor.isBlank()) {
                 SheetBody("官方通常周二中午预告、周四 06:00 到临；公布后这里会自动补全先祖身份与可兑换物品。")
