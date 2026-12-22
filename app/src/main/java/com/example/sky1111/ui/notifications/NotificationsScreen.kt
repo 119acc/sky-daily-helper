@@ -220,7 +220,7 @@ fun NotificationsScreen(state: AppState) {
             Spacer(Modifier.height(10.dp))
             SectionCard(tonal = true) {
                 Text(
-                    "本 App（桌面名「光遇小助手（非官方）」）是个人非官方玩家工具，与 thatgamecompany / 网易无关。内容来自公开网页与游戏内公告，可能存在延迟或误差，仅供玩家参考；数据缓存在本机，不登录、不收费、无广告。",
+                    "「光遇每日小助手」是个人非官方玩家工具，与 thatgamecompany / 网易无关。内容来自公开网页与游戏内公告，可能存在延迟或误差，仅供玩家参考；数据缓存在本机，不登录、不收费、无广告。",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 18.sp

@@ -4,7 +4,7 @@
 
 **[下载 APK](https://github.com/119acc/sky-daily-helper/releases/latest)** · [MIT 许可](LICENSE) · [第三方归属](THIRD-PARTY-NOTICES.md)
 
-> 桌面显示名为「光遇小助手（非官方）」。本工具与 thatgamecompany / 网易无隶属关系，未使用任何官方美术素材。所有图标、插画均为自绘。
+> 本工具与 thatgamecompany / 网易无隶属关系，未使用任何官方美术素材。所有图标、插画均为自绘。
 
 ## 它做什么
 
