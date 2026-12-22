@@ -1,0 +1,34 @@
+开源许可与数据来源
+
+本 App「光遇小助手（非官方）」是个人非官方玩家工具，与 thatgamecompany、网易及其关联公司无隶属、合作或背书关系。
+《光·遇》（Sky: Children of the Light）及相关名称、标识、游戏内容的权利归其权利人所有。
+
+一、数据来源与版权
+
+本 App 仅做公开信息的读取、整理与展示，不转载原站美术素材；数据与内容的版权归各来源所有：
+
+• skydaily（skydaily.nankki.com）：每日任务与攻略、碎石、季蜡、公告历史。
+• SkyDailyInfo（github.com/oivio-up/SkyDailyInfo）：每日任务与活动信息的备用源，MIT 许可。
+• 九游光遇专区（a.9game.cn/skygy）：大蜡烛地图与每日日程提醒。
+• BWIKI 光·遇（wiki.biligame.com/sky）：旅行先祖回归记录、奇妙之旅季节列表与季节页。
+• 网易大神 / 官方动态：官方公告、复刻先祖预告。
+
+二、本 App 代码
+
+MIT License © 2026 119acc
+完整文本见项目仓库的 LICENSE 文件。上述第三方数据与内容不在 MIT 许可范围内。
+
+三、第三方开源组件
+
+• AndroidX / Jetpack Compose（Compose、Material3、Activity、Lifecycle、Core KTX）— Apache License 2.0
+• Kotlin、kotlinx-coroutines — Apache License 2.0
+• Material Icons（androidx.compose.material:material-icons-extended）— Apache License 2.0
+• org.json（Android SDK 内置，不随 APK 分发）— Apache License 2.0
+• core library desugaring（com.android.tools:desugar_jdk_libs）— GNU General Public License v2 with the Classpath Exception
+  https://github.com/google/desugar_jdk_libs/blob/master/LICENSE
+
+Apache License 2.0 全文：https://www.apache.org/licenses/LICENSE-2.0
+
+四、图标
+
+启动图标、页头插画、烛火标识均为本项目自绘，未使用任何官方美术素材。

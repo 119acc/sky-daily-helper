@@ -26,7 +26,7 @@ import java.time.format.DateTimeFormatter
  * | 餐桌整点提醒          | ② SkyDailyInfo events                  | —                                 |
  * | 免费魔法/家具/代币    | ③ 九游日程提醒                         | —                                 |
  * | 活动（起止/兑换/说明）| ① skydaily 公告历史解析（官方公告）     | —                                 |
- * | 复刻先祖             | ④ BWIKI 旅行先祖回归记录               | ⑤ 轻量接口；⑥ 大神官方动态预告占位  |
+ * | 复刻先祖             | ④ BWIKI 旅行先祖回归记录               | ⑥ 大神官方动态预告占位              |
  * | 当前季节（起止/先祖） | ⑦ BWIKI「奇妙之旅」季节列表 + 季节页   | —                                 |
  * | 公告                 | ① skydaily /v1/notice/history          | —                                 |
  * | 历史速报             | ① skydaily /v1/daily/{date}            | —                                 |
@@ -48,8 +48,6 @@ object SkyRepository {
     private const val BWIKI_SEASON_LIST_URL =
         "https://wiki.biligame.com/sky/api.php?action=parse&page=%E5%A5%87%E5%A6%99%E4%B9%8B%E6%97%85&prop=wikitext&format=json&redirects=1"
     private const val BWIKI_SEASON_PAGE_BASE = "https://wiki.biligame.com/sky/"
-    /** 复刻备用源（结构化 JSON） */
-    private const val QM_FX_URL = "https://api.qmkjcm.cn/gyapi/rwt/fx/"
     /** 网易大神官方账号动态（复刻预告） */
     private const val DASHEN_URL =
         "https://inf.ds.163.com/v1/web/feed/basic/getSomeOneFeeds?feedTypes=1,2,3,4,6,7,10,11&someOneUid=154db622a20e4327ac277bc35d4f2e76"
@@ -111,12 +109,9 @@ object SkyRepository {
         val notices = noticeRes.getOrDefault(emptyList())
         val nineOk = nineRes.getOrNull()
 
-        // 复刻排期：BWIKI 为主，失败时用轻量接口兜底；再并上官方动态的「已预告未公布」窗口
-        val spiritsFromList = runCatching {
-            bwikiRes.getOrThrow()
-        }.getOrElse {
-            runCatching { fetchQmSpirits() }.getOrDefault(emptyList())
-        }
+        // 复刻排期：只用 BWIKI 公开条目（已移除来源不明的第三方「轻量接口」，避免不可追溯的数据源）；
+        // 再并上官方动态的「已预告未公布」窗口
+        val spiritsFromList = bwikiRes.getOrElse { emptyList() }
         val hint = hintRes.getOrNull()
         val traveling = buildList {
             addAll(spiritsFromList)
@@ -717,7 +712,7 @@ object SkyRepository {
         return s.lines().joinToString("\n") { it.trim() }.replace(Regex("\n{2,}"), "\n").trim()
     }
 
-    // ---------- 复刻先祖：BWIKI 排期 + 轻量接口兜底 + 官方动态预告 ----------
+    // ---------- 复刻先祖：BWIKI 排期 + 官方动态预告 ----------
 
     private fun fetchBwikiSpirits(today: LocalDate): List<TravelingSpirit> {
         val root = JSONObject(httpGet(BWIKI_URL))
@@ -748,26 +743,6 @@ object SkyRepository {
         }
         if (list.isEmpty()) throw RuntimeException("未解析到复刻条目")
         return list.distinctBy { it.startAt.take(10) + it.ancestor }.sortedBy { it.startAt }
-    }
-
-    private fun fetchQmSpirits(): List<TravelingSpirit> {
-        val root = JSONObject(httpGet(QM_FX_URL))
-        val out = mutableListOf<TravelingSpirit>()
-        listOf("current", "next", "previous", "history").forEach { key ->
-            val arr = root.optJSONArray(key) ?: return@forEach
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val name = o.optString("ancestor")
-                val st = o.optString("start_time").replace(' ', 'T')
-                val et = o.optString("end_time").replace(' ', 'T')
-                if (name.isBlank() || st.isBlank() || et.isBlank()) continue
-                val items = mutableListOf<String>()
-                o.optJSONArray("items")?.let { a -> for (j in 0 until a.length()) items.add(a.optString(j)) }
-                out.add(TravelingSpirit(name, o.optString("season"), o.optString("map"), items, st, et, "轻量复刻接口"))
-            }
-        }
-        val cut = LocalDate.now(SHANGHAI).minusDays(120).toString()
-        return out.filter { it.endAt >= cut }.distinctBy { it.startAt.take(10) }.sortedBy { it.startAt }
     }
 
     /** 官方动态里「本周四早上 6:00 旅行先祖…」的预告窗口；已公布身份的会自动被 BWIKI 条目覆盖 */

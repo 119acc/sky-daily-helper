@@ -4,7 +4,7 @@
 
 **[下载 APK](https://github.com/119acc/sky-daily-helper/releases/latest)** · [MIT 许可](LICENSE) · [第三方归属](THIRD-PARTY-NOTICES.md)
 
-> 本工具与 thatgamecompany / 网易无隶属关系，未使用任何官方美术素材。所有图标、插画均为自绘。
+> 桌面显示名为「光遇小助手（非官方）」。本工具与 thatgamecompany / 网易无隶属关系，未使用任何官方美术素材。所有图标、插画均为自绘。
 
 ## 它做什么
 
@@ -24,8 +24,10 @@ App 端直连公开网页，字段级唯一权威源，互备降级，不做后�
 | 每日任务 + 攻略、碎石、季蜡 | skydaily 公开接口（游戏内小精灵数据） |
 | 大蜡烛地图、日程提醒 | 九游光遇专区每日文章 |
 | 官方活动公告 | skydaily 公告历史（官方作者 + 真实发布时间硬审核） |
-| 复刻先祖 | BWIKI 旅行先祖回归记录 + 轻量接口 + 官方动态预告 |
+| 复刻先祖 | BWIKI 旅行先祖回归记录 + 官方动态预告 |
 | 当前季节 | BWIKI「奇妙之旅」季节列表与季节页 |
+
+- **备用源**：SkyDailyInfo（[oivio-up/SkyDailyInfo](https://github.com/oivio-up/SkyDailyInfo)，MIT 许可）在 skydaily 抓不到时兜底每日任务与活动。
 
 - **事实与预测分离**：碎石未来日按规则推算，用空心小标；今天与历史是实报，用实心小标；地点与场次当日公布，不编造。
 - **失败如实显示**：某源没抓到就显示"暂无/未取到"，不填假数据、不塞示例内容。
@@ -66,4 +68,5 @@ Kotlin 2.2 · Jetpack Compose（Material3）· core library desugaring（`java.t
 
 ## 许可证
 
-[MIT](LICENSE) © 2026 119acc
+[LICENSE](LICENSE) 为 [MIT](LICENSE) © 2026 119acc，仅覆盖本仓库代码。
+展示的数据与内容来自上表所列公开来源，版权归各来源所有，**不在 MIT 许可范围内**；第三方组件的许可见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)（App 内「通知 → 关于 → 开源许可与数据来源」同步展示）。

@@ -73,8 +73,6 @@ import com.example.sky1111.ui.components.rememberReduceMotion
 import com.example.sky1111.ui.theme.CandleOrange
 import com.example.sky1111.ui.theme.CandleOrangeDim
 import com.example.sky1111.ui.theme.pageBackgroundBrush
-import com.example.sky1111.ui.today.PullRefreshContainer
-import com.example.sky1111.ui.today.PullRefreshState
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
@@ -82,6 +80,7 @@ import java.time.temporal.ChronoUnit
 /**
  * 活动页 —— 只做「日程」：当前季节（进度 / 先祖）、复刻先祖、活动。
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun EventsScreen(state: AppState) {
     // 每 30 秒走一次表：复刻倒计时、活动剩余天数、跨天后自动重算（不重抓网络）
@@ -109,14 +108,6 @@ fun EventsScreen(state: AppState) {
 
     val reduce = rememberReduceMotion()
     val enter = com.example.sky1111.ui.components.rememberStaggerEntrance(reduce)
-    val pull = PullRefreshState.remember(
-        onRefresh = { state.refresh() },
-        reduceMotion = reduce,
-        isRefreshing = { state.refreshing }
-    )
-    LaunchedEffect(state.refreshing) {
-        if (!state.refreshing) pull.finishRefresh()
-    }
 
     Column(modifier = Modifier.fillMaxSize().background(pageBackgroundBrush())) {
         TopBar(
@@ -124,7 +115,11 @@ fun EventsScreen(state: AppState) {
             refreshing = state.refreshing || state.syncing,
             onRefresh = { state.refresh() }
         )
-        PullRefreshContainer(state = pull, modifier = Modifier.fillMaxSize()) {
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = state.refreshing,
+            onRefresh = { state.refresh() },
+            modifier = Modifier.fillMaxSize()
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()

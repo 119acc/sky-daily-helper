@@ -509,7 +509,7 @@ fun NoticeCapsule(notice: RefreshNotice) {
         RefreshNotice.Updated -> "速报已更新" to MaterialTheme.colorScheme.primary
         RefreshNotice.NotPublished -> "今日速报还没发布" to MaterialTheme.colorScheme.tertiary
         RefreshNotice.Failed -> "刷新没成功，稍后再试" to MaterialTheme.colorScheme.error
-        RefreshNotice.TooSoon -> "刚更新过，5 分钟内不重复检索" to MaterialTheme.colorScheme.secondary
+        RefreshNotice.TooSoon -> "刚刚刷新过，稍等几秒再试" to MaterialTheme.colorScheme.secondary
         RefreshNotice.None -> "" to MaterialTheme.colorScheme.surface
     }
     Surface(

@@ -100,18 +100,10 @@ import java.util.Locale
  * 今日页 —— 只回答「今天要做什么」：碎石结论、今日任务、季蜡/大蜡、今日提醒。
  * 季节、复刻先祖、活动日程归活动页；历史与翻月归日历页；公告与检索状态归通知页。
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun TodayScreen(state: AppState) {
     val reduce = rememberReduceMotion()
-    val pull = PullRefreshState.remember(
-        onRefresh = { state.refresh() },
-        reduceMotion = reduce,
-        isRefreshing = { state.refreshing }
-    )
-
-    LaunchedEffect(state.refreshing) {
-        if (!state.refreshing) pull.finishRefresh()
-    }
 
     val report = state.data.report
     val hasReport = report.date.isNotEmpty()
@@ -144,7 +136,11 @@ fun TodayScreen(state: AppState) {
             }
         )
 
-        PullRefreshContainer(state = pull, modifier = Modifier.fillMaxSize()) {
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = state.refreshing,
+            onRefresh = { state.refresh() },
+            modifier = Modifier.fillMaxSize()
+        ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier

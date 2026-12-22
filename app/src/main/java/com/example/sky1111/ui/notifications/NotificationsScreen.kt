@@ -56,12 +56,14 @@ import com.example.sky1111.ui.theme.ShardRed
 /**
  * 通知页 —— 只做「消息与设置」：官方公告、本机提醒开关、各检索源真实状态。
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun NotificationsScreen(state: AppState) {
     val announcements = state.data.announcements.sortedByDescending { it.publishedAt }
     val sources = state.data.search.sources
     // 公告默认只露最近 5 条，其余手动展开，避免首屏被几十条公告淹没
     val annExpanded = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val showNotices = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val visibleAnns = if (annExpanded.value) announcements else announcements.take(5)
 
     val context = LocalContext.current
@@ -77,14 +79,6 @@ fun NotificationsScreen(state: AppState) {
 
     val reduce = rememberReduceMotion()
     val enter = com.example.sky1111.ui.components.rememberStaggerEntrance(reduce)
-    val pull = com.example.sky1111.ui.today.PullRefreshState.remember(
-        onRefresh = { state.refresh() },
-        reduceMotion = reduce,
-        isRefreshing = { state.refreshing }
-    )
-    androidx.compose.runtime.LaunchedEffect(state.refreshing) {
-        if (!state.refreshing) pull.finishRefresh()
-    }
 
     Column(modifier = Modifier.fillMaxSize().background(com.example.sky1111.ui.theme.pageBackgroundBrush())) {
         TopBar(
@@ -92,7 +86,11 @@ fun NotificationsScreen(state: AppState) {
             refreshing = state.refreshing || state.syncing,
             onRefresh = { state.refresh() }
         )
-        com.example.sky1111.ui.today.PullRefreshContainer(state = pull, modifier = Modifier.fillMaxSize()) {
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = state.refreshing,
+            onRefresh = { state.refresh() },
+            modifier = Modifier.fillMaxSize()
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -240,7 +238,7 @@ fun NotificationsScreen(state: AppState) {
             Spacer(Modifier.height(10.dp))
             SectionCard(tonal = true) {
                 Text(
-                    "「光遇每日小助手」是非官方玩家工具，与 thatgamecompany / 网易无关。内容来自公开网页与游戏内公告，可能存在延迟或误差，仅供玩家参考；数据缓存在本机，不登录、不收费、无广告。",
+                    "本 App（桌面名「光遇小助手（非官方）」）是个人非官方玩家工具，与 thatgamecompany / 网易无关。内容来自公开网页与游戏内公告，可能存在延迟或误差，仅供玩家参考；数据缓存在本机，不登录、不收费、无广告。",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 18.sp
@@ -336,9 +334,67 @@ fun NotificationsScreen(state: AppState) {
                         )
                     }
                 }
+                // 开源许可与数据来源（合规展示：组件许可、数据出处、商标声明）
+                Spacer(Modifier.height(4.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showNotices.value = true }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(CandleOrange))
+                    Spacer(Modifier.width(9.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "开源许可与数据来源",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            "第三方组件许可、数据出处与商标声明",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        Icons.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
             Spacer(Modifier.height(80.dp))
         }
+        }
+    }
+
+    // 开源许可与数据来源抽屉
+    if (showNotices.value) {
+        val noticesText = androidx.compose.runtime.remember {
+            runCatching {
+                context.resources.openRawResource(com.example.sky1111.R.raw.notices)
+                    .bufferedReader().use { it.readText() }
+            }.getOrDefault("")
+        }
+        com.example.sky1111.ui.components.FullWidthSheet(onDismiss = { showNotices.value = false }) {
+            Text(
+                "开源许可与数据来源",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                noticesText,
+                fontSize = 12.sp,
+                lineHeight = 19.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(16.dp))
         }
     }
 }

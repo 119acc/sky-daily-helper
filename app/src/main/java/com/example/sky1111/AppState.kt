@@ -25,9 +25,11 @@ sealed class RefreshNotice {
     data object TooSoon : RefreshNotice()
 }
 
-/** 同一来源最短重抓间隔（防封）；另设今日未发布的自动重试间隔 */
-private const val FETCH_THROTTLE_MS = 5 * 60_000L
+/** 今日未发布的自动重试间隔 */
 private const val AUTO_RETRY_MS = 30 * 60_000L
+
+/** 用户连续下拉的最短间隔：只防手抖连点，不拦正常的一次主动刷新 */
+private const val MANUAL_REFRESH_GUARD_MS = 8_000L
 
 /**
  * 全局 UI 状态 —— 四个 Tab 共享同一份数据快照。
@@ -105,6 +107,9 @@ class AppState(
 
     /** 上次发起检索的本机时间（用于回前台时判断要不要自动刷新） */
     private var lastAttemptAt: Long = 0L
+
+    /** 上次「用户手动下拉」的时间：只用于拦连续的重复下拉 */
+    private var lastManualRefreshAt: Long = 0L
 
     init {
         // 先吃本地缓存：秒开、有上次的数据；随后在后台静默刷新（不出现全屏 loading）
@@ -224,12 +229,24 @@ class AppState(
     fun refresh() {
         if (refreshing) return
         val now = System.currentTimeMillis()
-        // 限流防封：距上次抓取不足 5 分钟、且已有今日数据时，直接给提示不重复请求；
-        // 今日速报还没发布时放行（每小时重试窗口内用户主动刷新要能真正重试）。
-        if (now - lastAttemptAt < FETCH_THROTTLE_MS && isFresh) {
+
+        // 启动 / 回前台的自动同步正在进行：跟随它的结果，不并发第二次请求
+        if (syncing) {
+            refreshing = true
+            scope.launch {
+                while (syncing) kotlinx.coroutines.delay(80)
+                refreshing = false
+            }
+            return
+        }
+
+        // 用户主动下拉 = 明确要看新数据：不再被「5 分钟防封」挡掉，
+        // 只拦 8 秒内的连续下拉（手抖连点），提示稍后再试。
+        if (now - lastManualRefreshAt < MANUAL_REFRESH_GUARD_MS) {
             notice = RefreshNotice.TooSoon
             return
         }
+        lastManualRefreshAt = now
         refreshing = true
         lastAttemptAt = now
         scope.launch {

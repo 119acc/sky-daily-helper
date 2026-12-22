@@ -74,8 +74,6 @@ import com.example.sky1111.ui.theme.ShardBlack
 import com.example.sky1111.ui.theme.ShardNone
 import com.example.sky1111.ui.theme.ShardRed
 import com.example.sky1111.ui.theme.pageBackgroundBrush
-import com.example.sky1111.ui.today.PullRefreshContainer
-import com.example.sky1111.ui.today.PullRefreshState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -89,6 +87,7 @@ import kotlin.math.abs
 /**
  * 日历页 —— 只做「看日子」：月历一屏看清哪天红/黑石、哪天活动/复刻起止；点任意一天看当日详情。
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun CalendarScreen(state: AppState) {
     val today = LocalDate.now(ZoneId.of("Asia/Shanghai"))
@@ -99,17 +98,9 @@ fun CalendarScreen(state: AppState) {
     var suppressClick by remember { mutableStateOf(false) }
     val swipeScope = rememberCoroutineScope()
 
-    // 下拉刷新（与其他页一致的手势）
+    // 下拉刷新（与其他页一致的官方手势组件）
     val reduce = rememberReduceMotion()
     val enter = com.example.sky1111.ui.components.rememberStaggerEntrance(reduce)
-    val pull = PullRefreshState.remember(
-        onRefresh = { state.refresh() },
-        reduceMotion = reduce,
-        isRefreshing = { state.refreshing }
-    )
-    LaunchedEffect(state.refreshing) {
-        if (!state.refreshing) pull.finishRefresh()
-    }
 
     val scroll = rememberScrollState()
 
@@ -155,7 +146,11 @@ fun CalendarScreen(state: AppState) {
             }
         )
 
-        PullRefreshContainer(state = pull, modifier = Modifier.fillMaxSize()) {
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = state.refreshing,
+            onRefresh = { state.refresh() },
+            modifier = Modifier.fillMaxSize()
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
