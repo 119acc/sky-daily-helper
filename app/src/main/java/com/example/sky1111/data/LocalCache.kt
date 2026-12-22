@@ -134,6 +134,7 @@ object LocalCache {
         put("startAt", t.startAt)
         put("endAt", t.endAt)
         put("source", t.source)
+        put("note", t.note)
     }
 
     private fun seasonJson(s: SeasonInfo): JSONObject = JSONObject().apply {
@@ -266,7 +267,8 @@ object LocalCache {
         items = o.strList("items"),
         startAt = o.str("startAt"),
         endAt = o.str("endAt"),
-        source = o.str("source")
+        source = o.str("source"),
+        note = o.str("note")
     )
 
     private fun decodeSeason(o: JSONObject): SeasonInfo = SeasonInfo(

@@ -179,6 +179,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SheetContent(state: A
                 if (sp.season.isNotBlank()) add("来自季节：${sp.season}")
             }.joinToString("\n")
             if (info.isNotBlank()) SheetBody(info)
+            if (sp.note.isNotBlank()) SheetBody("官方预告：${sp.note}")
             if (sp.items.isNotEmpty()) SheetBody("可兑换物品：" + sp.items.joinToString("、"))
             if (sp.items.isEmpty() && sp.ancestor.isBlank()) {
                 SheetBody("官方通常周二中午预告、周四 06:00 到临；公布后这里会自动补全先祖身份与可兑换物品。")

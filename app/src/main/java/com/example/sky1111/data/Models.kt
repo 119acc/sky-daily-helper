@@ -128,7 +128,9 @@ data class TravelingSpirit(
     val startAt: String,
     /** "2026-12-14T12:00" */
     val endAt: String,
-    val source: String
+    val source: String,
+    /** 官方预告里的外观描述（如「红狐面具，热情蹦跳」）；身份公布后仍保留 */
+    val note: String = ""
 )
 
 /** 季节先祖（BWIKI 季节页：先祖中文名 / 所在地图 / 物品 / 季卡物品） */

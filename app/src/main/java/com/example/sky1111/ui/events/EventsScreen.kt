@@ -495,6 +495,15 @@ private fun SpiritCard(
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        if (sp.note.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "官方预告：${sp.note}",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
         Spacer(Modifier.height(6.dp))
         Text(
             if (ongoing) "正在进行 · 剩 ${spiritSpan(now, end)}" else "还有 ${spiritSpan(now, start)} 到临",

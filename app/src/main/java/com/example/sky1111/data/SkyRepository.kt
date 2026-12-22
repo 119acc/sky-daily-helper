@@ -160,10 +160,11 @@ object SkyRepository {
         val hint = hintRes.getOrNull()
         val traveling = buildList {
             addAll(spiritsFromList)
-            if (hint != null && none { it.startAt.take(10) == hint.startAt.take(10) }) add(hint)
+            // 预告总是并入：BWIKI 同日已有正式条目时，由 pickSpirit 取正式条目并补上预告线索
+            if (hint != null) add(hint)
         }
             .groupBy { it.startAt.take(10) }
-            .map { (_, list) -> list.firstOrNull { it.ancestor.isNotBlank() } ?: list.first() }
+            .map { (_, list) -> pickSpirit(list) }
             .sortedBy { it.startAt }
 
         // 2) 选主：优先「今天且 4 条任务」→ 日期是今天 → 任务条数多；都失败则为 null
@@ -549,8 +550,16 @@ object SkyRepository {
         val cut = today.minusDays(120).toString()
         val keepPrev = prev.filter { it.startAt.take(10) !in keys && it.startAt.take(10) >= cut }
         return (fresh + keepPrev).groupBy { it.startAt.take(10) }
-            .map { (_, list) -> list.firstOrNull { it.ancestor.isNotBlank() } ?: list.first() }
+            .map { (_, list) -> pickSpirit(list) }
             .sortedBy { it.startAt }
+    }
+
+    /** 同一开始日期有多条复刻条目时选一条：优先有正式先祖名的（BWIKI），缺的先祖名以外的字段（线索/地图）从兄弟条目补 */
+    private fun pickSpirit(list: List<TravelingSpirit>): TravelingSpirit {
+        val best = list.firstOrNull { it.ancestor.isNotBlank() } ?: list.first()
+        val note = best.note.ifBlank { list.firstOrNull { it.note.isNotBlank() }?.note.orEmpty() }
+        val map = best.map.ifBlank { list.firstOrNull { it.map.isNotBlank() }?.map.orEmpty() }
+        return if (note == best.note && map == best.map) best else best.copy(note = note, map = map)
     }
 
     /** 季节：抓取失败用上次；同一季但季节页抓取失败（先祖/宣传语/任务数为空或更少）时用上次补全 */
@@ -1194,11 +1203,27 @@ object SkyRepository {
                 items = emptyList(),
                 startAt = "${startDate}T06:00",
                 endAt = "${endDate}T12:00",
-                source = "网易大神官方动态"
+                source = "网易大神官方动态",
+                note = parseOfficialHintNote(all)
             )
             if (best == null || sp.startAt > best!!.startAt) best = sp
         }
         return best
+    }
+
+    /**
+     * 官方预告正文里摘外观线索（如「红狐面具，热情蹦跳」）：
+     * 去掉话题标签、日期/时间句与「到临/抵达天空王国」这类宣传语，取第一条短描述行。
+     */
+    private fun parseOfficialHintNote(all: String): String {
+        val stop = listOf(
+            "旅行先祖", "复刻", "先祖", "天空王国", "到临", "抵达", "周四", "周一", "下周", "本周",
+            "旅人", "赠礼", "见面", "换取", "喜欢", "6:00", "12:00", ":", "：", "#", "丨", "|", "~", "～"
+        )
+        return all.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { line -> line.length in 2..24 && stop.none { line.contains(it) } }
+            .orEmpty()
     }
 
     // ---------- 当前季节：BWIKI「奇妙之旅」季节列表 + 季节页 ----------
