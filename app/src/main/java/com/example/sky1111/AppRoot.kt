@@ -12,7 +12,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -153,11 +152,11 @@ private fun androidx.compose.foundation.layout.ColumnScope.SheetContent(state: A
                 RemoteImage(
                     url = u,
                     contentDescription = "任务攻略图",
-                    targetWidthPx = 1080,
+                    targetWidthPx = 1000,
+                    autoHeight = true,
                     modifier = Modifier
                         .padding(top = 10.dp)
                         .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
                         .clip(RoundedCornerShape(12.dp))
                 )
             }
@@ -200,10 +199,10 @@ private fun androidx.compose.foundation.layout.ColumnScope.SheetContent(state: A
                 RemoteImage(
                     url = sp.imageUrl,
                     contentDescription = "官方预告配图",
+                    autoHeight = true,
                     modifier = Modifier
                         .padding(top = 10.dp)
                         .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
                         .clip(RoundedCornerShape(12.dp))
                 )
             }
