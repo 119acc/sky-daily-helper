@@ -77,7 +77,11 @@ fun NotificationsScreen(state: AppState) {
 
     val reduce = rememberReduceMotion()
     val enter = com.example.sky1111.ui.components.rememberStaggerEntrance(reduce)
-    val pull = com.example.sky1111.ui.today.PullRefreshState.remember(onRefresh = { state.refresh() }, reduceMotion = reduce)
+    val pull = com.example.sky1111.ui.today.PullRefreshState.remember(
+        onRefresh = { state.refresh() },
+        reduceMotion = reduce,
+        isRefreshing = { state.refreshing }
+    )
     androidx.compose.runtime.LaunchedEffect(state.refreshing) {
         if (!state.refreshing) pull.finishRefresh()
     }

@@ -103,7 +103,11 @@ import java.util.Locale
 @Composable
 fun TodayScreen(state: AppState) {
     val reduce = rememberReduceMotion()
-    val pull = PullRefreshState.remember(onRefresh = { state.refresh() }, reduceMotion = reduce)
+    val pull = PullRefreshState.remember(
+        onRefresh = { state.refresh() },
+        reduceMotion = reduce,
+        isRefreshing = { state.refreshing }
+    )
 
     LaunchedEffect(state.refreshing) {
         if (!state.refreshing) pull.finishRefresh()

@@ -242,7 +242,9 @@ private fun RowScope.BottomTabItem(
     Column(
         modifier = Modifier
             .weight(1f)
-            .clickable {
+            // 去掉系统默认的方形涟漪：底栏是圆角胶囊，矩形 ripple 会投出方影破坏观感。
+            // 反馈改由图标微弹（下方 iconScale）+ 触感承担。
+            .clickable(interactionSource = null, indication = null) {
                 haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                 onClick()
             }

@@ -109,7 +109,11 @@ fun EventsScreen(state: AppState) {
 
     val reduce = rememberReduceMotion()
     val enter = com.example.sky1111.ui.components.rememberStaggerEntrance(reduce)
-    val pull = PullRefreshState.remember(onRefresh = { state.refresh() }, reduceMotion = reduce)
+    val pull = PullRefreshState.remember(
+        onRefresh = { state.refresh() },
+        reduceMotion = reduce,
+        isRefreshing = { state.refreshing }
+    )
     LaunchedEffect(state.refreshing) {
         if (!state.refreshing) pull.finishRefresh()
     }
