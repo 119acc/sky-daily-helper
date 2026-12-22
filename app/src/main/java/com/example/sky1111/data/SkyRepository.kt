@@ -540,16 +540,19 @@ object SkyRepository {
         return (fresh + keepPrev).sortedBy { it.startAt }
     }
 
-    /** 复刻排期合并：按开始日期去重，本次为主；上次有而本次漏掉的（120 天窗口内）补回 */
+    /** 复刻排期合并：按开始日期去重，本次为主；上次有而本次漏掉的（120 天窗口内）补回；同日条目缺的线索/配图从上次补 */
     private fun mergeTraveling(
         fresh: List<TravelingSpirit>,
         prev: List<TravelingSpirit>,
         today: LocalDate
     ): List<TravelingSpirit> {
-        val keys = fresh.map { it.startAt.take(10) }.toSet()
         val cut = today.minusDays(120).toString()
-        val keepPrev = prev.filter { it.startAt.take(10) !in keys && it.startAt.take(10) >= cut }
-        return (fresh + keepPrev).groupBy { it.startAt.take(10) }
+        val prevByDay = prev.filter { it.startAt.take(10) >= cut }.groupBy { it.startAt.take(10) }
+        val freshDays = fresh.map { it.startAt.take(10) }.toSet()
+        val carried = prev.filter { it.startAt.take(10) !in freshDays && it.startAt.take(10) >= cut }
+        // 本次 BWIKI 拿到正式条目、但本次大神预告没取到时，别把上次缓存的线索/配图冲掉
+        val merged = fresh.map { f -> pickSpirit(listOf(f) + prevByDay[f.startAt.take(10)].orEmpty()) }
+        return (merged + carried).groupBy { it.startAt.take(10) }
             .map { (_, list) -> pickSpirit(list) }
             .sortedBy { it.startAt }
     }
