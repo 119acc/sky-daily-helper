@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,8 +64,14 @@ fun SourcesScreen(state: AppState, onBack: () -> Unit) {
     val builtin = all.filter { it.kind != "用户订阅" }
     val mine = state.userSources
 
-    Box(modifier = Modifier.fillMaxSize().background(pageBackgroundBrush())) {
-        Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+    // 这页覆盖在 Scaffold 之上：先铺一层不透明底色，再叠渐变（渐变顶部是半透明暖色，不垫底会透出下层页面）
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .background(pageBackgroundBrush())
+    ) {
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             // 顶栏：返回 + 标题
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
