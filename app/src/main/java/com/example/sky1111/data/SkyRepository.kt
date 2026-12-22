@@ -101,7 +101,9 @@ object SkyRepository {
      */
     suspend fun fetchLive(
         userSources: List<UserSource> = emptyList(),
-        previous: AppData? = null
+        previous: AppData? = null,
+        /** App 包内置的最后兜底快照（连 GitHub 镜像都访问不到时用） */
+        bundledFallbackJson: String? = null
     ): AppData = withContext(Dispatchers.IO) {
         val today = LocalDate.now(SHANGHAI)
 
@@ -123,7 +125,7 @@ object SkyRepository {
             val bwikiD = async { runCatching { fetchBwikiSpirits(today) } }
             val hintD = async { runCatching { fetchOfficialSpiritHint(today) } }
             val seasonD = async { runCatching { fetchBwikiSeason(today) } }
-            val mirrorD = async { runCatching { fetchMirror() } }
+            val mirrorD = async { runCatching { fetchMirror(bundledFallbackJson) } }
             val userD = userSources.filter { it.enabled }.map { src ->
                 async { src to runCatching { fetchUserFeed(src, today) } }
             }
@@ -331,7 +333,8 @@ object SkyRepository {
                                 if (m.season != null) add("季节 ${m.season.name}")
                                 if (m.traveling.isNotEmpty()) add("复刻 ${m.traveling.size} 期")
                             }.ifEmpty { listOf("已取到（内容为空）") }
-                            "已取到 ${parts.joinToString(" · ")}" +
+                            val head = if (m.bundled) "网络镜像不可用 · 已加载内置快照" else "已取到"
+                            "$head ${parts.joinToString(" · ")}" +
                                 if (m.updatedAt.isNotBlank()) " · 同步于 ${m.updatedAt.take(16).replace('T', ' ')}" else ""
                         },
                         { "未取到：${it.message?.take(40) ?: "未知原因"}" }
@@ -556,7 +559,13 @@ object SkyRepository {
     private fun mergeSeason(f: SeasonInfo?, p: SeasonInfo?): SeasonInfo? {
         if (f == null) return p
         if (p == null) return f
-        if (f.name.isEmpty() || f.name != p.name) return f
+        if (f.name.isEmpty()) return p
+        if (f.name != p.name) {
+            // 不同赛季（例如内置快照还是上一季）：以结束日期更晚的新赛季为准，别让旧快照把新赛季顶掉
+            val fe = parseIso(f.endDate)
+            val pe = parseIso(p.endDate)
+            return if (fe != LocalDate.MAX && pe != LocalDate.MAX && fe.isBefore(pe)) p else f
+        }
         return f.copy(
             slogan = f.slogan.ifBlank { p.slogan },
             startDate = f.startDate.ifBlank { p.startDate },
@@ -1319,7 +1328,9 @@ object SkyRepository {
     private data class MirrorData(
         val updatedAt: String,
         val season: SeasonInfo?,
-        val traveling: List<TravelingSpirit>
+        val traveling: List<TravelingSpirit>,
+        /** true = 网络镜像没取到，用的是 App 内置快照 */
+        val bundled: Boolean = false
     )
 
     private fun JSONArray?.toStrList(): List<String> {
@@ -1329,9 +1340,17 @@ object SkyRepository {
         }
     }
 
-    private fun fetchMirror(): MirrorData {
-        val text = httpGetAny(listOf(FALLBACK_JS, FALLBACK_FASTLY, FALLBACK_RAW))
+    private fun fetchMirror(bundledJson: String?): MirrorData {
+        var fromBundled = false
+        val text = runCatching { httpGetAny(listOf(FALLBACK_JS, FALLBACK_FASTLY, FALLBACK_RAW)) }
+            .getOrElse { e ->
+                val b = bundledJson
+                if (b.isNullOrBlank()) throw e
+                fromBundled = true
+                b
+            }
         val root = JSONObject(text)
+        val updatedAt = root.optString("updated_at")
         val season = root.optJSONObject("season")?.let { o ->
             val name = o.optString("name").trim()
             if (name.isEmpty()) null else SeasonInfo(
@@ -1360,7 +1379,7 @@ object SkyRepository {
                         }
                     }
                 } ?: emptyList(),
-                source = o.optString("source").ifBlank { "GitHub 兜底镜像" }
+                source = if (fromBundled) "内置兜底快照（${updatedAt.take(10)} 同步自 BWIKI）" else o.optString("source").ifBlank { "GitHub 兜底镜像" }
             )
         }
         val traveling = root.optJSONArray("traveling")?.let { arr ->
@@ -1385,7 +1404,7 @@ object SkyRepository {
             }
         } ?: emptyList()
         if (season == null && traveling.isEmpty()) throw RuntimeException("镜像内容为空")
-        return MirrorData(root.optString("updated_at"), season, traveling)
+        return MirrorData(updatedAt, season, traveling, fromBundled)
     }
 
     // ---------- 网络/时间工具 ----------

@@ -90,6 +90,13 @@ class AppState(
     private var doneDate: String = ""
     private val localPrefs = appContext.getSharedPreferences("sky_local", android.content.Context.MODE_PRIVATE)
 
+    /** App 内置的季节/复刻兜底快照（res/raw/season_fallback.json）：连 GitHub 镜像也访问不到时保底 */
+    private val bundledFallbackJson: String? by lazy {
+        runCatching {
+            appContext.resources.openRawResource(R.raw.season_fallback).bufferedReader().use { it.readText() }
+        }.getOrNull()
+    }
+
     /** 手动检查更新：null=未检查，否则为结果（成功/失败都写进来，如实显示） */
     var updateResult by mutableStateOf<UpdateChecker.UpdateResult?>(null)
         private set
@@ -256,7 +263,7 @@ class AppState(
         syncing = true
         lastAttemptAt = System.currentTimeMillis()
         scope.launch {
-            runCatching { SkyRepository.fetchLive(userSources, data) }
+            runCatching { SkyRepository.fetchLive(userSources, data, bundledFallbackJson) }
                 .onSuccess { applyLive(it) }
                 .onFailure { err ->
                     applyFailure(err.message)
@@ -312,7 +319,7 @@ class AppState(
         refreshing = true
         lastAttemptAt = now
         scope.launch {
-            runCatching { SkyRepository.fetchLive(userSources, data) }
+            runCatching { SkyRepository.fetchLive(userSources, data, bundledFallbackJson) }
                 .onSuccess { d ->
                     applyLive(d)
                     notice = when {
@@ -351,7 +358,7 @@ class AppState(
                 val missingKey = data.report.date.isNotEmpty() &&
                     (data.report.bigCandleMaps.isEmpty() || data.season == null || data.announcements.isEmpty())
                 if (isFresh && !missingKey) continue
-                runCatching { SkyRepository.fetchLive(userSources, data) }
+                runCatching { SkyRepository.fetchLive(userSources, data, bundledFallbackJson) }
                     .onSuccess { d ->
                         // 抓取期间用户可能已手动刷新并拿到更新的结果：此时丢弃这轮旧快照，避免把新数据覆盖回去
                         if (!refreshing && !syncing && d.report.date.isNotEmpty()) applyLive(d)
