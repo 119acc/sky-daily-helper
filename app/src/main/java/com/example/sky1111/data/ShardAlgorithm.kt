@@ -58,7 +58,8 @@ object ShardAlgorithm {
     private fun fmt(minutesOfDay: Int): String {
         val h = minutesOfDay / 60
         val m = minutesOfDay % 60
-        return "%d:%02d".format(h, m)
+        // 固定 Locale.US：避免系统语言把数字格式化成非西文数字
+        return String.format(java.util.Locale.US, "%d:%02d", h, m)
     }
 
     /** 场次时间窗，每场 52 分钟 */

@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -86,7 +87,14 @@ object SkyRepository {
     fun isToday(date: String): Boolean =
         date == LocalDate.now(SHANGHAI).toString()
 
-    suspend fun fetchLive(userSources: List<UserSource> = emptyList()): AppData = withContext(Dispatchers.IO) {
+    /**
+     * @param previous 上一次的数据快照：本次某个源失败/字段为空时做字段级兜底，
+     *                 保证「数据没变时刷新不会反而变少」
+     */
+    suspend fun fetchLive(
+        userSources: List<UserSource> = emptyList(),
+        previous: AppData? = null
+    ): AppData = withContext(Dispatchers.IO) {
         val today = LocalDate.now(SHANGHAI)
 
         // 1) 并发拉取：两个每日速报源 + 公告历史 + 九游（大蜡/日程）+ BWIKI 复刻 + 官方动态预告
@@ -141,10 +149,15 @@ object SkyRepository {
             .map { (_, list) -> list.firstOrNull { it.ancestor.isNotBlank() } ?: list.first() }
             .sortedBy { it.startAt }
 
-        // 2) 竞速取主：优先今天且 4 条任务的源，否则任一可用源；都失败则为 null
+        // 2) 选主：优先「今天且 4 条任务」→ 日期是今天 → 任务条数多；都失败则为 null
+        //    （原先「不满足 isValid 就无脑取 skydaily」会把一条任务不完整的今天数据换成昨天数据）
         val primary = listOfNotNull(sdOk, sdiOk)
-            .firstOrNull { isValid(it, today) }
-            ?: sdOk ?: sdiOk
+            .sortedWith(
+                compareByDescending<DailyPayload> { isValid(it, today) }
+                    .thenByDescending { it.date == today.toString() }
+                    .thenByDescending { it.tasks.size }
+            )
+            .firstOrNull()
 
         // 3) 合并今日定时提醒（第二源 events：老奶奶的餐桌等）
         val reminders = listOfNotNull(sdiOk, sdOk)
@@ -160,27 +173,38 @@ object SkyRepository {
         }
 
         // 5) 最近 14 天历史速报（skydaily，日历回看）
+        //    增量：只补上次快照里缺的日期（历史日期数据不再变化）。首次 14 个，之后每天约 1 个，
+        //    避免每次刷新都并发 14 个请求把源打到限流、反而导致整天缺失。
+        val windowDates = (1..HISTORY_DAYS).map { today.minusDays(it.toLong()).toString() }
+        val windowSet = windowDates.toSet()
         val history = mutableMapOf<String, Report>()
+        previous?.history?.forEach { (k, v) -> if (k in windowSet) history[k] = v }
         if (sdOk != null) {
-            val pastDates = (1..HISTORY_DAYS).map { today.minusDays(it.toLong()) }
-            coroutineScope {
-                val jobs = pastDates.map { d ->
-                    async {
-                        runCatching {
-                            val r = runCatching { JSONObject(httpGet("$BASE/v1/daily/$d")) }
-                                .recoverCatching { JSONObject(httpGet("$SKYDAILY_MIRROR/$d.json")) }
-                                .getOrThrow()
-                            val dateStr = r.optString("date").ifEmpty { d.toString() }
-                            dateStr to parseSkydailyDay(
-                                r.optJSONObject("data") ?: JSONObject(),
-                                dateStr,
-                                toShanghai(r.optJSONObject("meta")?.optString("fetched_at") ?: "")
-                            )
-                        }.getOrNull()
+            val missing = windowDates.filter { it !in history }
+            if (missing.isNotEmpty()) {
+                val gate = kotlinx.coroutines.sync.Semaphore(4)
+                coroutineScope {
+                    val jobs = missing.map { ds ->
+                        async {
+                            gate.withPermit {
+                                runCatching {
+                                    val r = runCatching { JSONObject(httpGet("$BASE/v1/daily/$ds")) }
+                                        .recoverCatching { JSONObject(httpGet("$SKYDAILY_MIRROR/$ds.json")) }
+                                        .getOrThrow()
+                                    // 以请求的日期为准建键：即使源返回的 date 字段异常，也不会把这一天丢掉
+                                    val dateStr = r.optString("date").ifEmpty { ds }
+                                    ds to parseSkydailyDay(
+                                        r.optJSONObject("data") ?: JSONObject(),
+                                        ds.ifBlank { dateStr },
+                                        toShanghai(r.optJSONObject("meta")?.optString("fetched_at") ?: "")
+                                    )
+                                }.getOrNull()
+                            }
+                        }
                     }
-                }
-                jobs.awaitAll().forEach { pair ->
-                    if (pair != null) history[pair.first] = pair.second
+                    jobs.awaitAll().forEach { pair ->
+                        if (pair != null) history[pair.first] = pair.second
+                    }
                 }
             }
         }
@@ -191,7 +215,8 @@ object SkyRepository {
             shardPlace = primary.shardPlace,
             shardTimes = primary.shardTimes,
             tasks = primary.tasks,
-            seasonCandleMap = userSeason ?: primary.seasonCandleMap.ifEmpty { nineOk?.seasonCandleMap ?: "" }.ifEmpty { ShardAlgorithm.seasonCandleMap(today) },
+            // 只取源里的真实值；算法兜底放到合并之后，避免「算法猜的」盖掉九游真实数据或上次真实数据
+            seasonCandleMap = userSeason ?: primary.seasonCandleMap.ifEmpty { nineOk?.seasonCandleMap.orEmpty() },
             bigCandleMaps = userBig ?: nineOk?.bigCandleMaps ?: emptyList(),
             eventName = activeEvent?.title,
             eventRange = activeEvent?.let { "${it.startAt.replace('-', '.')} - ${it.endAt.replace('-', '.')}" },
@@ -299,7 +324,11 @@ object SkyRepository {
             add(
                 SourceStatus(
                     "skydaily 历史速报",
-                    if (sdOk != null) "已缓存 ${history.size} 天" else "未取到（skydaily 不可用）",
+                    when {
+                        sdOk != null -> "已缓存 ${history.size} 天"
+                        history.isNotEmpty() -> "沿用上次缓存 ${history.size} 天（skydaily 不可用）"
+                        else -> "未取到（skydaily 不可用）"
+                    },
                     "https://skydaily.nankki.com/",
                     "第三方接口"
                 )
@@ -331,7 +360,7 @@ object SkyRepository {
             }
         }
 
-        AppData(
+        val fresh = AppData(
             today = today.toString(),
             report = report,
             schedule = schedule,
@@ -345,6 +374,155 @@ object SkyRepository {
             prefs = Prefs(),
             traveling = traveling,
             season = seasonRes.getOrNull()
+        )
+        mergeWithPrevious(
+            fresh = fresh,
+            prev = previous,
+            today = today,
+            travelingSourceFailed = bwikiRes.isFailure,
+            noticeSourceFailed = noticeRes.isFailure
+        )
+    }
+
+    // ---------- 字段级兜底：本次源失败时不把已有数据刷没 ----------
+
+    private fun mergeWithPrevious(
+        fresh: AppData,
+        prev: AppData?,
+        today: LocalDate,
+        travelingSourceFailed: Boolean,
+        noticeSourceFailed: Boolean
+    ): AppData {
+        if (prev == null) {
+            return fresh.copy(report = finishReport(fresh.report, today))
+        }
+        val announcements = if (noticeSourceFailed || fresh.announcements.isEmpty()) {
+            prev.announcements.takeIf { it.isNotEmpty() } ?: fresh.announcements
+        } else fresh.announcements
+        val schedule = if (noticeSourceFailed || fresh.schedule.isEmpty()) {
+            prev.schedule.takeIf { it.isNotEmpty() } ?: fresh.schedule
+        } else mergeSchedule(fresh.schedule, prev.schedule, today)
+        val traveling = if (travelingSourceFailed || fresh.traveling.isEmpty()) {
+            // bwiki 挂了但大神预告还在时，不能只留一条预告把完整排期顶掉
+            prev.traveling.takeIf { it.isNotEmpty() } ?: fresh.traveling
+        } else mergeTraveling(fresh.traveling, prev.traveling, today)
+        val season = mergeSeason(fresh.season, prev.season)
+
+        // 合并后的最终日程里取当前进行中的活动：公告源本次失败时，沿用上次活动卡片而不是空白
+        val active = schedule.firstOrNull {
+            !parseIso(it.startAt).isAfter(today) && !parseIso(it.endAt).isBefore(today)
+        }
+        val mergedReport = finishReport(mergeReport(fresh.report, prev.report), today).let { r ->
+            // 活动卡片统一以「合并后的最终日程」为准：公告源本轮失败时，上次的活动仍在 schedule 里，不会变空白
+            r.copy(
+                eventName = active?.title,
+                eventRange = active?.let { "${it.startAt.replace('-', '.')} - ${it.endAt.replace('-', '.')}" }
+            )
+        }
+
+        val search = fresh.search.copy(
+            lastAt = fresh.search.lastAt.ifBlank { prev.search.lastAt },
+            auditText = fresh.search.auditText.ifBlank { prev.search.auditText }
+        )
+        return fresh.copy(
+            report = mergedReport,
+            schedule = schedule,
+            announcements = announcements,
+            traveling = traveling,
+            season = season,
+            search = search
+        )
+    }
+
+    /**
+     * 同一天的速报字段合并：空字段 / 更少任务 / 缺失时段一律沿用上次的非空值。
+     * 跨天时不继承昨天的今日字段（大蜡、任务、季蜡会过期），仅提醒时间全天通用可继承。
+     */
+    private fun mergeReport(f: Report, p: Report): Report {
+        if (p.date.isEmpty()) return f
+        if (f.date.isEmpty()) return p            // 两个每日源都挂：沿用上次，别清空
+        if (f.date < p.date) return p            // 源回退到更早一天：保留更新的快照
+        if (f.date > p.date) return f.copy(reminders = f.reminders.ifEmpty { p.reminders }) // 正常跨天
+        val tasks = when {
+            f.tasks.isEmpty() -> p.tasks
+            p.tasks.size > f.tasks.size -> p.tasks
+            else -> f.tasks.map { t ->
+                // 只在任务文本一致时补攻略文字，避免用别的任务的攻略硬填
+                val old = p.tasks.firstOrNull { it.name == t.name }
+                if (t.how.isBlank() && old != null && old.how.isNotBlank()) t.copy(how = old.how) else t
+            }
+        }
+        val shardType =
+            if (f.shardType == ShardType.NONE && p.shardType != ShardType.NONE) p.shardType else f.shardType
+        return f.copy(
+            tasks = tasks,
+            shardType = shardType,
+            shardPlace = if (shardType == ShardType.NONE) "" else f.shardPlace.ifBlank { p.shardPlace },
+            shardTimes = if (shardType == ShardType.NONE) emptyList() else f.shardTimes.ifEmpty { p.shardTimes },
+            seasonCandleMap = f.seasonCandleMap.ifBlank { p.seasonCandleMap },
+            bigCandleMaps = f.bigCandleMaps.ifEmpty { p.bigCandleMaps },
+            eventName = f.eventName ?: p.eventName,
+            eventRange = f.eventRange ?: p.eventRange,
+            eventNotes = f.eventNotes.ifEmpty { p.eventNotes },
+            scheduleNotes = f.scheduleNotes.ifEmpty { p.scheduleNotes },
+            reminders = f.reminders.ifEmpty { p.reminders }
+        )
+    }
+
+    /** 算法兜底放在合并之后：真实源值优先，源没给才用算法补地点 / 季蜡 */
+    private fun finishReport(r: Report, today: LocalDate): Report {
+        val d = runCatching { LocalDate.parse(r.date) }.getOrDefault(today)
+        return r.copy(
+            shardPlace = if (r.shardType != ShardType.NONE && r.shardPlace.isBlank())
+                ShardAlgorithm.shardPlace(d) else r.shardPlace,
+            seasonCandleMap = r.seasonCandleMap.ifBlank { ShardAlgorithm.seasonCandleMap(d) }
+        )
+    }
+
+    /** 活动排期合并：本次解析为主，上次有但本次漏掉的（还没过期）补回，避免个别板块解析失败让活动消失 */
+    private fun mergeSchedule(
+        fresh: List<ScheduleItem>,
+        prev: List<ScheduleItem>,
+        today: LocalDate
+    ): List<ScheduleItem> {
+        val keys = fresh.map { it.title + "|" + it.startAt }.toSet()
+        val keepPrev = prev.filter { it.title + "|" + it.startAt !in keys }
+            .filter {
+                val e = parseIso(it.endAt)
+                e == LocalDate.MAX || !e.isBefore(today.minusDays(1))
+            }
+        return (fresh + keepPrev).sortedBy { it.startAt }
+    }
+
+    /** 复刻排期合并：按开始日期去重，本次为主；上次有而本次漏掉的（120 天窗口内）补回 */
+    private fun mergeTraveling(
+        fresh: List<TravelingSpirit>,
+        prev: List<TravelingSpirit>,
+        today: LocalDate
+    ): List<TravelingSpirit> {
+        val keys = fresh.map { it.startAt.take(10) }.toSet()
+        val cut = today.minusDays(120).toString()
+        val keepPrev = prev.filter { it.startAt.take(10) !in keys && it.startAt.take(10) >= cut }
+        return (fresh + keepPrev).groupBy { it.startAt.take(10) }
+            .map { (_, list) -> list.firstOrNull { it.ancestor.isNotBlank() } ?: list.first() }
+            .sortedBy { it.startAt }
+    }
+
+    /** 季节：抓取失败用上次；同一季但季节页抓取失败（先祖/宣传语/任务数为空或更少）时用上次补全 */
+    private fun mergeSeason(f: SeasonInfo?, p: SeasonInfo?): SeasonInfo? {
+        if (f == null) return p
+        if (p == null) return f
+        if (f.name.isEmpty() || f.name != p.name) return f
+        return f.copy(
+            slogan = f.slogan.ifBlank { p.slogan },
+            startDate = f.startDate.ifBlank { p.startDate },
+            endDate = f.endDate.ifBlank { p.endDate },
+            ancestorCount = maxOf(f.ancestorCount, p.ancestorCount),
+            taskCount = if (f.taskCount == 0) p.taskCount else f.taskCount,
+            prevSeason = f.prevSeason.ifBlank { p.prevSeason },
+            mapName = f.mapName.ifBlank { p.mapName },
+            ancestors = if (f.ancestors.size >= p.ancestors.size) f.ancestors else p.ancestors,
+            source = f.source.ifBlank { p.source }
         )
     }
 
@@ -364,9 +542,11 @@ object SkyRepository {
             }
             .getOrThrow()
         val date = root.optString("date")
+        if (date.isBlank()) throw RuntimeException("返回缺少 date 字段")
         val fetchedAt = toShanghai(root.optJSONObject("meta")?.optString("fetched_at") ?: "")
         val data = root.optJSONObject("data") ?: JSONObject()
-        val report = parseSkydailyDay(data, date, fetchedAt)
+        // 不在这里套算法兜底：原始概率由上层合并后统一补（有来源真实值时优先真实值）
+        val report = parseSkydailyDay(data, date, fetchedAt, applyAlgorithmFallback = false)
         DailyPayload(
             date = date,
             fetchedAt = fetchedAt,
@@ -380,7 +560,12 @@ object SkyRepository {
         )
     }
 
-    private fun parseSkydailyDay(data: JSONObject, date: String, fetchedAt: String): Report {
+    private fun parseSkydailyDay(
+        data: JSONObject,
+        date: String,
+        fetchedAt: String,
+        applyAlgorithmFallback: Boolean = true
+    ): Report {
         val dateLocal = runCatching { LocalDate.parse(date) }
             .getOrDefault(LocalDate.now(SHANGHAI))
 
@@ -413,13 +598,12 @@ object SkyRepository {
         val placeFromWeather = Regex("坠落在\\s*([^，。\\n]+)").find(weatherText)
             ?.groupValues?.getOrNull(1)?.trim()
         val shardPlace = if (shardType == ShardType.NONE) "" else
-            (placeFromWeather?.takeIf { it.isNotEmpty() } ?: ShardAlgorithm.shardPlace(dateLocal))
+            (placeFromWeather?.takeIf { it.isNotEmpty() }
+                ?: if (applyAlgorithmFallback) ShardAlgorithm.shardPlace(dateLocal) else "")
         val shardTimes = if (shardType == ShardType.NONE) emptyList()
         else ShardAlgorithm.shardTimes(dateLocal, shardType)
 
-        val seasonMap = data.optString("seasonCandleMap").ifEmpty {
-            ShardAlgorithm.seasonCandleMap(dateLocal)
-        }
+        val seasonMap = data.optString("seasonCandleMap")
 
         return Report(
             date = date,
@@ -474,8 +658,7 @@ object SkyRepository {
         val shardType = parseShardType(weatherText)
         val placeFromWeather = Regex("坠落在\\s*([^，。\\n]+)").find(weatherText)
             ?.groupValues?.getOrNull(1)?.trim()
-        val shardPlace = if (shardType == ShardType.NONE) "" else
-            (placeFromWeather?.takeIf { it.isNotEmpty() } ?: ShardAlgorithm.shardPlace(today))
+        val shardPlace = if (shardType == ShardType.NONE) "" else placeFromWeather.orEmpty()
         val shardTimes = if (shardType == ShardType.NONE) emptyList()
         else ShardAlgorithm.shardTimes(today, shardType)
 
@@ -508,7 +691,7 @@ object SkyRepository {
             shardType = shardType,
             shardPlace = shardPlace,
             shardTimes = shardTimes,
-            seasonCandleMap = ShardAlgorithm.seasonCandleMap(today),
+            seasonCandleMap = "",
             reminders = reminders
         )
     }
@@ -540,9 +723,10 @@ object SkyRepository {
     }
 
     private fun parseShardType(weatherText: String): ShardType = when {
-        weatherText.contains("无碎片") -> ShardType.NONE
-        weatherText.contains("灼热") -> ShardType.RED
-        weatherText.contains("冷却") || weatherText.contains("黑") -> ShardType.BLACK
+        weatherText.contains("无碎石") || weatherText.contains("无碎") || weatherText.contains("没有碎石") -> ShardType.NONE
+        weatherText.contains("灼热") || weatherText.contains("红石") || weatherText.contains("红色碎石") -> ShardType.RED
+        weatherText.contains("冷却") || weatherText.contains("黑石") || weatherText.contains("黑色碎石") ||
+            weatherText.contains("黑") -> ShardType.BLACK
         else -> ShardType.NONE
     }
 
@@ -550,7 +734,10 @@ object SkyRepository {
 
     private fun fetchNoticeHistory(): List<JSONObject> {
         val obj = JSONObject(httpGet("$BASE/v1/notice/history"))
-        val arr = obj.optJSONObject("data")?.optJSONArray("notices") ?: return emptyList()
+        // 结构异常（缺 data/notices 或为空）视为失败，而不是「成功但没公告」——后者会把已有公告刷空
+        val arr = obj.optJSONObject("data")?.optJSONArray("notices")
+            ?: throw RuntimeException("公告返回结构变化")
+        if (arr.length() == 0) throw RuntimeException("公告返回为空")
         val out = mutableListOf<JSONObject>()
         for (i in 0 until arr.length()) out.add(arr.getJSONObject(i))
         return out
@@ -637,14 +824,14 @@ object SkyRepository {
     /** 公告正文按「【标题】+ 若干条 1、2、3…」切成小节 */
     private val SECTION_REGEX = Regex("【([^】]{2,24})】[ \\t]*\\n?([\\s\\S]*?)(?=\\n【|$)")
     private val EVENT_TIME_REGEX =
-        Regex("活动时间[：:][^\\d]*(\\d{1,2})月(\\d{1,2})日[^至]*至\\s*(?:次年)?(\\d{1,2})月(\\d{1,2})日")
+        Regex("活动时间[：:][^\\d]*(\\d{1,2})月(\\d{1,2})日[^至到\\-—~～]*?(?:至|到|-|—|~|～)\\s*(?:次年)?(\\d{1,2})月(\\d{1,2})日")
     private val EXCHANGE_REGEX = Regex("(?:新增兑换项|新增兑换|兑换项)[：:]\\s*([^。\\n]+)")
 
     private fun parseEvents(notices: List<JSONObject>, today: LocalDate): List<ScheduleItem> {
         val seen = mutableSetOf<String>()
         val out = mutableListOf<ScheduleItem>()
         notices.forEach notice@{ n ->
-            val message = n.optString("message")
+            val message = n.optString("message").replace("\r\n", "\n")
             if (message.isEmpty()) return@notice
             SECTION_REGEX.findAll(message).forEach section@{ m ->
                 val name = m.groupValues[1].trim()
@@ -653,10 +840,7 @@ object SkyRepository {
                 val t = EVENT_TIME_REGEX.find(block) ?: return@section
                 val sm = t.groupValues[1].toInt(); val sd = t.groupValues[2].toInt()
                 val em = t.groupValues[3].toInt(); val ed = t.groupValues[4].toInt()
-                val startYear = today.year
-                val endYear = if (em < sm) startYear + 1 else startYear
-                val start = runCatching { LocalDate.of(startYear, sm, sd) }.getOrNull() ?: return@section
-                val end = runCatching { LocalDate.of(endYear, em, ed) }.getOrNull() ?: return@section
+                val (start, end) = resolveEventRange(today, sm, sd, em, ed) ?: return@section
                 val key = "${name}_${start}_${end}"
                 if (!seen.add(key)) return@section
 
@@ -688,6 +872,30 @@ object SkyRepository {
             }
         }
         return out
+    }
+
+    /**
+     * 公告只写「X月X日」，不带年份：在 今年-1 / 今年 / 今年+1 三年里选最贴近今天的一组日期，
+     * 优先能包含今天的（跨年活动 12月→1月），否则取起止离今天最近的那组。
+     * 否则 1 月读到去年 12 月的活动公告时会被算成今年 12 月，活动卡片直接消失。
+     */
+    private fun resolveEventRange(today: LocalDate, sm: Int, sd: Int, em: Int, ed: Int): Pair<LocalDate, LocalDate>? {
+        var best: Pair<LocalDate, LocalDate>? = null
+        var bestScore = Long.MAX_VALUE
+        for (y in listOf(today.year - 1, today.year, today.year + 1)) {
+            val endY = if (em < sm) y + 1 else y
+            val s = runCatching { LocalDate.of(y, sm, sd) }.getOrNull() ?: continue
+            val e = runCatching { LocalDate.of(endY, em, ed) }.getOrNull() ?: continue
+            if (!today.isBefore(s) && !today.isAfter(e)) return s to e
+            val ds = kotlin.math.abs(java.time.temporal.ChronoUnit.DAYS.between(today, s))
+            val de = kotlin.math.abs(java.time.temporal.ChronoUnit.DAYS.between(today, e))
+            val score = kotlin.math.min(ds, de)
+            if (score < bestScore) {
+                bestScore = score
+                best = s to e
+            }
+        }
+        return best
     }
 
     // ---------- 源③：九游光遇专区（大蜡烛 / 季蜡 / 日程提醒，文字） ----------
@@ -770,7 +978,7 @@ object SkyRepository {
         val text = htmlToLines(bodyHtml)
 
         val sections = linkedMapOf<String, String>()
-        Regex("『([^』]{1,12})』[ \\t]*\\n?([\\s\\S]*?)(?=『|【|$)").findAll(text).forEach { m ->
+        Regex("『([^』]{1,24})』[ \\t]*\\n?([\\s\\S]*?)(?=『|【|$)").findAll(text).forEach { m ->
             val k = m.groupValues[1].trim()
             val v = m.groupValues[2].trim()
             if (k.isNotEmpty() && v.isNotEmpty() && !sections.containsKey(k)) sections[k] = v

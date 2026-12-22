@@ -13,6 +13,7 @@ object LocalCache {
     private const val FILE = "cache.json"
     private const val VERSION = 1
 
+    @Synchronized
     fun load(context: Context): AppData? {
         val f = File(context.filesDir, FILE)
         if (!f.exists()) return null
@@ -23,6 +24,7 @@ object LocalCache {
         }.getOrNull()
     }
 
+    @Synchronized
     fun save(context: Context, data: AppData) {
         runCatching {
             val f = File(context.filesDir, FILE)

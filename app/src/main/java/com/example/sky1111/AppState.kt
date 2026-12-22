@@ -119,6 +119,33 @@ class AppState(
     /** 上次「用户手动下拉」的时间：只用于拦连续的重复下拉 */
     private var lastManualRefreshAt: Long = 0L
 
+    /** 缓存写入锁与最新快照：串行写，始终写最新快照，避免旧快照覆盖新状态 / 并发写坏文件 */
+    private val persistLock = Any()
+
+    @Volatile
+    private var latestSnapshot: AppData = data
+
+    private fun putData(d: AppData) {
+        data = d
+        latestSnapshot = d
+    }
+
+    /**
+     * 缓存写入队列：独立于界面作用域（旋转/重建 Activity 不会打断写入），单并发 FIFO 保证后写覆盖先写
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val persistScope = CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO.limitedParallelism(1)
+    )
+
+    private fun persist() {
+        persistScope.launch {
+            synchronized(persistLock) {
+                runCatching { LocalCache.save(appContext, latestSnapshot) }
+            }
+        }
+    }
+
     init {
         // 先吃本地缓存：秒开、有上次的数据；随后在后台静默刷新（不出现全屏 loading）
         userSources = loadUserSources()
@@ -132,43 +159,61 @@ class AppState(
 
     private fun AppData.sources(): List<SourceStatus> = search.sources
 
-    /** 缓存整份数据到本地（IO 线程，失败不影响界面） */
-    private fun persist(snapshot: AppData) {
-        scope.launch(Dispatchers.IO) { runCatching { LocalCache.save(appContext, snapshot) } }
+    /** 两个每日速报源本次是否全部失败（用于区分「今日未发布」和「刷新失败、沿用旧数据」） */
+    private fun AppData.dailySourcesFailed(): Boolean {
+        val names = setOf("skydaily 公开 API", "SkyDailyInfo（GitHub Pages）")
+        val rows = search.sources.filter { it.name in names }
+        return rows.isNotEmpty() && rows.all { it.status.startsWith("失败") }
     }
 
     /** 直接采用缓存（不合并 prefs / seen —— 缓存里的就是用户本机最新状态） */
     private fun applyCached(d: AppData) {
-        data = d
+        putData(d)
         hasReport = d.report.date.isNotEmpty()
         isFresh = hasReport && SkyRepository.isToday(d.report.date)
         unreadCount = d.announcements.count { !it.seen }
         syncDone(d.report.date)
     }
 
-    /** 切到某天速报时，读回那天已勾选的任务（没有就是空集） */
+    /** 已勾选任务的稳定标识：按任务文本存，刷新后任务顺序/来源变化也不会勾错位或丢勾 */
+    private var doneNames: Set<String> = emptySet()
+
+    /** 切到某天速报时，读回那天已勾选的任务；同一天任务列表变化时按文本重新映射下标 */
     private fun syncDone(date: String) {
-        if (date == doneDate) return
-        doneDate = date
-        doneTasks = if (date.isEmpty()) emptySet()
-        else runCatching {
-            localPrefs.getStringSet("done_$date", emptySet())
-                ?.mapNotNull { it.toIntOrNull() }?.toSet() ?: emptySet()
-        }.getOrDefault(emptySet())
+        val tasks = data.report.tasks
+        if (date != doneDate) {
+            doneDate = date
+            doneNames = if (date.isEmpty()) emptySet() else runCatching {
+                localPrefs.getStringSet("done_$date", emptySet())?.toSet() ?: emptySet()
+            }.getOrDefault(emptySet())
+        }
+        // 兼容旧版按下标存的记录（纯数字）：等任务列表可用时再迁移成任务文本写回，避免此刻列表为空把勾选弄丢
+        val legacyIdx = doneNames.mapNotNull { it.toIntOrNull() }
+        if (legacyIdx.isNotEmpty() && tasks.isNotEmpty() && date.isNotEmpty()) {
+            val migrated: Set<String> = doneNames.filter { it.toIntOrNull() == null }.toSet() +
+                legacyIdx.mapNotNull { tasks.getOrNull(it)?.name }
+            doneNames = migrated
+            runCatching { localPrefs.edit().putStringSet("done_$date", migrated).apply() }
+        }
+        doneTasks = tasks.mapIndexedNotNull { i, t -> if (t.name in doneNames) i else null }.toSet()
     }
 
     fun toggleTaskDone(index: Int) {
         val date = data.report.date
         if (date.isEmpty()) return
+        val tasks = data.report.tasks
+        val name = tasks.getOrNull(index)?.name ?: return
         syncDone(date)
-        val next = if (index in doneTasks) doneTasks - index else doneTasks + index
-        doneTasks = next
+        val nextNames = if (name in doneNames) doneNames - name else doneNames + name
+        doneNames = nextNames
+        doneTasks = tasks.mapIndexedNotNull { i, t -> if (t.name in nextNames) i else null }.toSet()
         runCatching {
             val editor = localPrefs.edit()
+            // 只清理更早日期的勾选，不能删掉比当前日期更新的记录（日期回退时会把今天刚勾的抹掉）
             localPrefs.all.keys
-                .filter { it.startsWith("done_") && it != "done_$date" }
+                .filter { it.startsWith("done_") && it != "done_$date" && it.removePrefix("done_") < date }
                 .forEach { editor.remove(it) }
-            editor.putStringSet("done_$date", next.map { it.toString() }.toSet())
+            editor.putStringSet("done_$date", nextNames)
             editor.apply()
         }
     }
@@ -183,12 +228,12 @@ class AppState(
             prefs = data.prefs,
             announcements = d.announcements.map { if (it.title in readTitles) it.copy(seen = true) else it }
         )
-        data = merged
+        putData(merged)
         hasReport = merged.report.date.isNotEmpty()
         isFresh = hasReport && SkyRepository.isToday(merged.report.date)
         unreadCount = merged.announcements.count { !it.seen }
         runCatching { Reminders.sync(appContext, merged) }
-        persist(merged)
+        persist()
         syncDone(merged.report.date)
     }
 
@@ -197,8 +242,10 @@ class AppState(
         if (hasReport || data.schedule.isNotEmpty() || data.announcements.isNotEmpty() ||
             data.season != null || data.traveling.isNotEmpty()
         ) return
-        data = emptyAppData(
-            sources = listOf(SourceStatus("检索", "失败：${message?.take(60) ?: "未知原因"}", ""))
+        putData(
+            emptyAppData(
+                sources = listOf(SourceStatus("检索", "失败：${message?.take(60) ?: "未知原因"}", ""))
+            )
         )
         hasReport = false
         isFresh = false
@@ -209,7 +256,7 @@ class AppState(
         syncing = true
         lastAttemptAt = System.currentTimeMillis()
         scope.launch {
-            runCatching { SkyRepository.fetchLive(userSources) }
+            runCatching { SkyRepository.fetchLive(userSources, data) }
                 .onSuccess { applyLive(it) }
                 .onFailure { err ->
                     applyFailure(err.message)
@@ -236,7 +283,11 @@ class AppState(
     }
 
     fun refresh(force: Boolean = false) {
-        if (refreshing) return
+        // 已有刷新在跑：不并发第二个请求；但用户改过数据源（force）时记下来，等这轮结束再补一次
+        if (refreshing) {
+            if (force) pendingForceReload = true
+            return
+        }
         val now = System.currentTimeMillis()
 
         // 启动 / 回前台的自动同步正在进行：跟随它的结果，不并发第二次请求
@@ -261,11 +312,12 @@ class AppState(
         refreshing = true
         lastAttemptAt = now
         scope.launch {
-            runCatching { SkyRepository.fetchLive(userSources) }
+            runCatching { SkyRepository.fetchLive(userSources, data) }
                 .onSuccess { d ->
                     applyLive(d)
                     notice = when {
-                        d.report.date.isEmpty() -> RefreshNotice.Failed
+                        // 两个每日速报源都失败：即便界面沿用了上次数据，也要如实提示这次没刷到
+                        d.report.date.isEmpty() || d.dailySourcesFailed() -> RefreshNotice.Failed
                         SkyRepository.isToday(d.report.date) -> RefreshNotice.Updated
                         else -> RefreshNotice.NotPublished
                     }
@@ -276,8 +328,15 @@ class AppState(
                 }
             loaded = true
             refreshing = false
+            if (pendingForceReload) {
+                pendingForceReload = false
+                reload()
+            }
         }
     }
+
+    /** 刷新进行中用户又改了数据源：等当前这轮结束再补抓一次，确保新配置生效 */
+    private var pendingForceReload = false
 
     /**
      * 今日速报未发布时的自动重试：每 30 分钟静默抓一次，直到拿到今日数据后自动空转。
@@ -287,13 +346,15 @@ class AppState(
         scope.launch {
             while (true) {
                 kotlinx.coroutines.delay(AUTO_RETRY_MS)
-                if (isFresh || refreshing || syncing) continue
-                runCatching { SkyRepository.fetchLive(userSources) }
+                if (refreshing || syncing) continue
+                // 今日数据到手后不再重试；但若关键字段（大蜡 / 季节 / 公告）仍是空的，说明当时那个源失败了，继续每 30 分钟补一次
+                val missingKey = data.report.date.isNotEmpty() &&
+                    (data.report.bigCandleMaps.isEmpty() || data.season == null || data.announcements.isEmpty())
+                if (isFresh && !missingKey) continue
+                runCatching { SkyRepository.fetchLive(userSources, data) }
                     .onSuccess { d ->
-                        if (d.report.date.isNotEmpty()) {
-                            applyLive(d)
-                            persist(d)
-                        }
+                        // 抓取期间用户可能已手动刷新并拿到更新的结果：此时丢弃这轮旧快照，避免把新数据覆盖回去
+                        if (!refreshing && !syncing && d.report.date.isNotEmpty()) applyLive(d)
                     }
             }
         }
@@ -309,18 +370,18 @@ class AppState(
         val item = list[index]
         if (!item.seen) {
             list[index] = item.copy(seen = true)
-            data = data.copy(announcements = list)
+            putData(data.copy(announcements = list))
             unreadCount = list.count { !it.seen }
-            persist(data)
+            persist()
         }
     }
 
     fun markAllAnnouncementsRead() {
         if (data.announcements.none { !it.seen }) return
         val list = data.announcements.map { if (it.seen) it else it.copy(seen = true) }
-        data = data.copy(announcements = list)
+        putData(data.copy(announcements = list))
         unreadCount = 0
-        persist(data)
+        persist()
     }
 
     fun togglePref(key: PrefKey) {
@@ -335,9 +396,9 @@ class AppState(
                 PrefKey.TRAVELING_END -> p.copy(travelingEnd = !p.travelingEnd)
             }
         )
-        data = next
+        putData(next)
         runCatching { Reminders.sync(appContext, next) }
-        persist(next)
+        persist()
     }
 
     fun showDetail(d: Detail?) {
