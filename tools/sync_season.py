@@ -212,16 +212,21 @@ def main():
         if "--strict" in sys.argv:
             sys.exit(1)
 
-    # 部分失败时不要把已有镜像清掉
+    # 与已有镜像比较：赛季/复刻内容没变就沿用原来的 updated_at（文件完全不变，避免每日无意义提交）
+    old = None
     if os.path.exists(OUT):
         try:
             old = json.load(open(OUT, encoding="utf-8"))
-            if data["season"] is None and old.get("season"):
-                data["season"] = old["season"]
-            if not data["traveling"] and old.get("traveling"):
-                data["traveling"] = old["traveling"]
         except Exception:
-            pass
+            old = None
+    if old:
+        if data["season"] is None and old.get("season"):
+            data["season"] = old["season"]
+        if not data["traveling"] and old.get("traveling"):
+            data["traveling"] = old["traveling"]
+        if data["season"] == old.get("season") and data["traveling"] == old.get("traveling"):
+            if old.get("updated_at"):
+                data["updated_at"] = old["updated_at"]
 
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8", newline="\n") as f:
