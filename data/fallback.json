@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-22T13:15:50+08:00",
+  "updated_at": "2026-12-24T22:14:17+08:00",
   "season": {
     "name": "珍珠季",
     "slogan": "探海寻珍 携光同游",
@@ -64,21 +64,6 @@
     "source": "GitHub 兜底镜像 · BWIKI「珍珠季」季节页同步"
   },
   "traveling": [
-    {
-      "ancestor": "水先知",
-      "season": "预言季",
-      "map": "晨岛",
-      "items": [
-        "面具",
-        "发型",
-        "斗篷",
-        "小型家具"
-      ],
-      "startAt": "2026-08-20T06:00",
-      "endAt": "2026-08-24T12:00",
-      "kind": "常规复刻",
-      "source": "GitHub 兜底镜像 · BWIKI 旅行先祖回归记录"
-    },
     {
       "ancestor": "风行领航员",
       "season": "风行季",
